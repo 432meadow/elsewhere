@@ -7477,6 +7477,15 @@ buildCast = function () {
   const past = pastAgents();
   PAST.voices = past.length;
   if (past.length) { agents = past.concat(agents); agents.forEach((a, i) => a.idx = i); }
+  /* the density gate thins every kind alike: each agent's place within its own
+     stem, so a low density keeps some insects and some birds instead of
+     keeping all the birds and cutting every insect (they sit last in every
+     cast). whoever was put first — the night's passage, a brood, the voices
+     of an earlier year — is still cut last */
+  const seen = {};
+  for (const a of agents) seen[a.sp.g] = (seen[a.sp.g] || 0) + 1;
+  const at = {};
+  for (const a of agents) { at[a.sp.g] = (at[a.sp.g] || 0) + 1; a.rank = (at[a.sp.g] - 0.5) / seen[a.sp.g]; }
 };
 
 /* ----------------------------------------------------- the moth cast ----- */
@@ -8190,7 +8199,7 @@ function tick() {
     const cut = LOST.on ? densGate * 2 + 0.15 : densGate + 0.15;
     for (const ag of roster) {
       try {
-        if (ag.idx / Math.max(1, roster.length) > cut) continue;
+        if ((ag.rank ?? ag.idx / Math.max(1, roster.length)) > cut) continue;
         if (ag.nextT < 0) ag.nextT = now + ru2(arng, 2, Math.max(12, ag.sp.gap[1] * 0.5));
         if (!Number.isFinite(ag.nextT)) ag.nextT = now + 2;
         if (ag.nextT < now - 4) ag.nextT = now + ru2(arng, 0, 3);
