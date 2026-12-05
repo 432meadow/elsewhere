@@ -15,17 +15,25 @@ num MOONF = 0.5; Str dayStr = str_("day");
 
 #ifdef ELS_FASTMATH
 /* single-precision approximations for the target. the phase is reduced in
-   double (the H7's FPU is double-precision), the polynomial runs in float */
+   double (the H7's FPU is double-precision), the polynomial runs in float.
+   two properties the voices rely on are kept exactly, because libm keeps them:
+   |sin| never exceeds 1, and sin of an argument in [0, pi] is never negative.
+   without them `pow(0.5 + 0.5 * sin(..), d)` and `pow(sin(pi * i / n), w)` take
+   a fractional power of a hair below zero, which is not a number. */
 num fsin(num x) {
   const num k = std::floor(x * (1 / (2 * PI_)) + 0.5);
-  float r = (float)(x - k * (2 * PI_));          /* -pi..pi */
+  const num rd = x - k * (2 * PI_);              /* -pi..pi */
+  float r = (float)rd;
   if (r > 1.5707963f) r = 3.1415927f - r; else if (r < -1.5707963f) r = -3.1415927f - r;
   const float r2 = r * r;
-  return r * (1.0f + r2 * (-0.16666667f + r2 * (0.0083333310f + r2 * (-0.00019840874f + r2 * 2.7525562e-6f))));
+  float y = r * (1.0f + r2 * (-0.16666667f + r2 * (0.0083333310f + r2 * (-0.00019840874f + r2 * 2.7525562e-6f))));
+  if (y > 1.0f) y = 1.0f; else if (y < -1.0f) y = -1.0f;
+  if (rd >= 0) { if (y < 0) y = 0; } else if (y > 0) y = 0;   /* the sign of the reduced argument is the sign of the sine */
+  return y;
 }
 num fcos(num x) { return fsin(x + 1.5707963267948966); }
-num fpow(num a, num b) { return a <= 0 ? std::pow(a, b) : (num)powf((float)a, (float)b); }
-num fexp(num x) { return (num)expf((float)x); }
+num fpow(num a, num b) { return a > 0 && a < 1e30 && b > -1e4 && b < 1e4 ? (num)powf((float)a, (float)b) : std::pow(a, b); }
+num fexp(num x) { return x > -80 && x < 80 ? (num)expf((float)x) : std::exp(x); }
 #endif
 
 num actSpec(const ActSpec& o, const Env& e) {

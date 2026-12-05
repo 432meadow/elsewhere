@@ -328,12 +328,59 @@ site's table.
   the output is exactly zero at each.
 
 - **The Daisy target compiles and links** (libDaisy 03fa8c5, Arm GNU
-  Toolchain 15.3.rel2, `-O2`, no errors): `elsewhere.bin` is 1,652,572
+  Toolchain 15.3.rel2, `-O2`, no errors): `elsewhere.bin` is 1,655,500
   bytes of the 7,936 KB the bootloader leaves in QSPI flash; 62 MB sits in
-  SDRAM and 82 KB in internal RAM.
+  SDRAM and 82 KB in internal RAM. Largest stack frames on ARM: 12.7 KB in
+  a voice, 3.3 + 1.7 KB in the audio interrupt, against 128 KB of stack.
 
-**Not verified:** nothing has run on a Daisy Seed, so timing, the ADC, the
-jack logic and the bootloader path are all untried. Nobody has listened to the WAVs against the site by ear;
+### The audit (2026-12-05)
+
+What was run, beyond the above, and what it found:
+
+- **The device's own maths.** The Daisy build uses single-precision
+  `sin`/`pow`/`exp` (`ELS_FASTMATH`); the desktop build did not, so that
+  path had never run. Run on the desktop it gave **not-a-number in 50 of
+  310 species**: the approximate sine could land a hair outside [−1, 1], or
+  a hair below zero at π, and the voices take fractional powers of it.
+  Fixed (the sine is now clamped and keeps the sign of its argument), and
+  `make check` now renders every species both ways. With the fast maths all
+  310 agree with the site in length and level; 27 are not sample-identical.
+- **Undefined behaviour.** Every species and the whole stress run under
+  clang's UBSan with float-to-integer overflow checks: nothing reported.
+  (AddressSanitizer's own runtime hangs at start-up on this macOS, so
+  memory is checked by guard bands instead: see below.)
+- **`host/stress.cpp`**, part of `make check`:
+  - all 259,200 grid cells visited: largest cast 103 agents (room for 256),
+    no place without voices, the cast builder never overflows;
+  - the 32-bit sample clock started 20 s short of its 24.8-hour wrap: 105
+    phrases before, 411 after, no bad samples;
+  - ten minutes of random knobs including NaN, infinities and 1e30: output
+    always finite and inside full scale, no audio resets;
+  - the engine in 64, 32, 16 and 8 MB between guard bands: no byte outside
+    its block touched; at 16 and 8 MB some phrases are dropped (25 and 55
+    of 926) rather than anything failing; with 2 MB it refuses to start and
+    plays silence.
+- **Fixed in the engine as a result of the review:**
+  - controls now cross from the audio interrupt to the main loop under a
+    sequence count, so a new latitude is never paired with the old longitude;
+  - every control is checked and clamped before use (a non-finite longitude
+    used to be able to spin a loop for ever);
+  - a place is only visited once the knobs have rested on it for 0.25 s, so
+    sweeping a knob no longer rebuilds the cast at every cell on the way;
+  - `init()` checks it was given enough memory before touching it;
+  - a voice is handed to the audio side with an atomic store;
+  - if anything in a feedback path ever becomes infinite or not-a-number,
+    the audio side clears its lines and carries on (counted in `Stats::resets`;
+    it has never fired in any run);
+  - the output is bounded at 0.98 of full scale (it used to touch 1.0);
+  - the jack sense no longer needs an unbroken low to see "unplugged": bass
+    on the ring could otherwise hold the box in the stereo mix while the dub
+    played (tested with a simulated 38 Hz pulse: seen after 236 ms).
+
+**Not verified:** nothing has run on a Daisy Seed, so timing (see §12), the
+ADC, the jack sense on real parts and the bootloader path are all untried.
+There is no watchdog: the main loop legitimately spends seconds in one
+render, and a watchdog should wait until those times are measured. Nobody has listened to the WAVs against the site by ear;
 the comparisons above are numerical.
 
 ## 11. Coverage
@@ -368,9 +415,9 @@ reachable cast names); moth variation; under the surface; natural radio /
 VLF; the time machine and the past; drift; ride the dawn; the duet of two
 places; eclipses; periodical cicada broods (they need a year); traces;
 announcements; head-turning; sleep. The speaker voicing (`daisy/speaker.h`:
-mono, 280 Hz highpass, limiter) is implemented and rendered on the desk, but its
-ceiling and level must be set on the built box; nothing here knows how loud
-the real amplifier is.
+mono, 280 Hz highpass, limiter) is on in the default build and follows the
+jack through D8; it has been rendered on the desk, and the sensing itself is
+untried on hardware.
 
 ## 12. Budget on the STM32H750 (estimates)
 
@@ -383,7 +430,7 @@ the real amplifier is.
 | render arena | 38.3 MB; measured peak 35.9 MB (a jet's 75 s pass); 54 MB if every species is rendered at full rate, hence the half-rate fallback |
 | engine state, species state (internal RAM) | 82 KB as built |
 
-**Flash:** 1.65 MB as built for the Seed (voices, tables, the 0.5 MB grid,
+**Flash:** 1.66 MB as built for the Seed (voices, tables, the 0.5 MB grid,
 engine, libDaisy). Too big for the H750's 128 KB and for `BOOT_SRAM`'s
 480 KB, fine for the Seed's 8 MB QSPI behind the Daisy bootloader.
 

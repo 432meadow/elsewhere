@@ -31,6 +31,28 @@ struct SpeakerConfig {
   float holdMs = 40;          /* silence held between them, while the amplifier wakes or sleeps */
 };
 
+/* the jack's sense line, read once a millisecond.
+ *   plugged in: the switch is open and the line rests firmly high, so "plug" needs the line high
+ *               without a break for the whole debounce time.
+ *   unplugged:  the line is tied through the switch to the ring, which carries the right channel.
+ *               while the stereo mix is still playing, deep bass on the ring can lift the line over
+ *               the pin's threshold for part of every cycle, so "no plug" must not wait for an
+ *               unbroken low: it is declared once the line has been low for the debounce time in
+ *               all, counting up while low and down while high.
+ * until the line has said something, it is "plug": the stereo mix is the fallback. */
+class JackSense {
+ public:
+  explicit JackSense(int debounceMs = 60) : n_(debounceMs) {}
+  bool plug() const { return plug_; }
+  bool poll(bool lineHigh) {
+    if (lineHigh) { if (highRun_ < n_) highRun_++; if (low_ > 0) low_--; if (highRun_ >= n_) { plug_ = true; low_ = 0; } }
+    else { highRun_ = 0; if (low_ < n_) low_++; if (low_ >= n_) plug_ = false; }
+    return plug_;
+  }
+ private:
+  int n_, highRun_ = 0, low_ = 0; bool plug_ = true;
+};
+
 class Speaker {
  public:
   void init(const SpeakerConfig& c) {

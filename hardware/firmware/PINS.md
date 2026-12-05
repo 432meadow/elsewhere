@@ -13,9 +13,9 @@ was soldered and `daisy/main.cpp` is what must change.
 | 26 | `seed::A4` (ADC 4) | analog in | season pot |
 | 27 | `seed::A5` (ADC 5) | analog in | time-of-day pot |
 | 8 | `seed::D7` | in, pull-up | dub button, latching, other leg to ground: low = dub on |
-| 9 | `seed::D8` | in, pull-up | headphone-jack switch contact, other side to ground: low = no plug, high = headphones in |
-| 10 | `seed::D9` | out | PAM8302 speaker amplifier SD: high = speaker on. Held low from the first line of `main()` |
-| 18, 19 | audio out L, R | — | TDA1308 headphone amplifier; also summed through resistors into the speaker amplifier |
+| 9 | `seed::D8` | in, **no pull** | jack sense, through 100 kΩ from the jack's ring switch, 1 MΩ to 3V3, 100 nF to ground: about 0.3 V (low) = no plug, 3.3 V (high) = headphones in |
+| 10 | `seed::D9` | — | not connected, not configured (the amplifier's SD stays on its own pull-up) |
+| 18, 19 | audio out L, R | — | TDA1308 headphone amplifier, then the jack; the speaker amplifier is fed from the jack's tip switch (left channel) |
 | 21 | 3V3A | — | top lug of all six pots |
 | 20, 40 | AGND, DGND | — | tied together |
 | 36, 37 | D29, D30 (USB D−, D+) | — | the enclosure's USB-C socket, for updates |
@@ -39,39 +39,58 @@ What the ends mean are named constants in `KnobConfig` (`daisy/knobs.h`):
 | latitude | 90° S | equator | 90° N | `latLeft`, `latRight`; `latPole`: the last 2 % of travel at each end is the pole |
 | longitude | 180° W | Greenwich | 180° E | `lonLeft`, `lonRight` |
 | season | 1 January | early July | 31 December | `seasonLeft`, `seasonRight` (fractions of the year) |
-| time of day | noon | midnight | noon | `timeLeft = 0.5`, `timeRight = 1.5` (fractions of a day) |
+| time of day | midnight | noon | midnight | `timeLeft = 0.0`, `timeRight = 1.0` (fractions of a day) |
 
 `lo` / `hi` are what the ADC reads at a pot's two ends (0.004 / 0.996 until
 measured on the built box).
 
 ## Headphones and speaker
 
-One stereo codec output feeds both amplifiers. `daisy/speaker.h` is the end
-of the master chain:
+The jack is a Same Sky SJ1-3515. Its tip switch feeds the speaker amplifier
+through the 10 kΩ / shunt divider, so the speaker hears the **left channel**
+and is cut off, in analog, whenever a plug is in. Its ring switch is the
+sense line on D8 (wiring in `../PARTS.md`).
 
-- **headphones in** (D8 high): stereo passes untouched, D9 low.
-- **headphones out** (D8 low): the speaker voicing, D9 high. Left and right
-  are summed to one channel and written to both outputs, so the analog sum
-  cannot cancel anything; 12 dB/octave highpass at 280 Hz; a limiter with a
-  ceiling.
+**Default build (`SPEAKER_SENSE 1`).** `daisy/speaker.h` ends the master chain:
 
-Constants at the top of `daisy/main.cpp`: `JACK_HIGH_MEANS_PLUG` (the jack
-part is not final; flip it if the switch closes on insertion),
-`JACK_DEBOUNCE_MS` (60), `SPEAKER_CEILING` (0.5 of full scale; **set this
-on the built box**, it depends on the resistor divider and the PAM8302's
-gain, and it is what keeps the 0.5 W speaker safe), `SPEAKER_HIGHPASS_HZ`.
+- **no plug** (D8 low): the speaker voicing. Left and right are summed to
+  one signal and written to both outputs, so the left channel the speaker
+  gets is the whole mix; 12 dB/octave highpass at 280 Hz; a limiter.
+- **headphones in** (D8 high): the normal stereo mix, untouched.
+- a change fades to silence in 12 ms, switches inside 40 ms of silence, and
+  fades back. D8 is read once a millisecond in the audio callback. "Plug"
+  needs 60 ms of unbroken high. "No plug" needs 60 ms of low in all, not
+  unbroken: while the stereo mix is still playing, bass on the ring can
+  lift the line over the threshold for part of each cycle.
 
-A switch fades the output to silence in 12 ms, changes voicing and D9
-inside 40 ms of silence, and fades back. The jack is polled in the audio
-callback, once a millisecond, so it answers even while the main loop is
-busy rendering.
+D8 is configured with **no internal pull-up or pull-down**: the pin's own
+~40 kΩ would swamp the 1 MΩ that makes its high level.
 
-To hear the speaker voicing on a desk: `build/elsewhere --speaker 1 …`
-(and `--ceiling 0.3`, `--unplug 5`).
+**The fallback is the stereo mix.** It plays from power-on until D8 has
+read low for the whole debounce time, and it is what a sense line that
+floats or sticks high gives. In that state the speaker still plays, the
+left channel only and without the highpass.
+
+**What protects the cone.** Power: the hardware shunt, sized so digital
+full scale is about 0.25 W; the firmware cannot exceed full scale. Bass:
+only the firmware's 280 Hz highpass, and only while the speaker voicing is
+the one playing. With the stereo fallback, or a `SPEAKER_SENSE=0` build,
+the dub's 38–62 Hz sub pulse reaches the speaker at up to the shunt's
+ceiling.
+
+Constants at the top of `daisy/main.cpp`: `JACK_HIGH_MEANS_PLUG` (true),
+`JACK_DEBOUNCE_MS` (60), `SPEAKER_CEILING` (0.9 of full scale: the shunt
+sets the power, this only shapes the sound), `SPEAKER_HIGHPASS_HZ` (280),
+`DRIVE_AMP_SD_ON_D9` (false).
+
+`make clean && make SPEAKER_SENSE=0` builds without any of it: D8 is not
+configured and the output is always stereo. Both builds compile. The
+voicing on a desk: `build/elsewhere --speaker 1 --ceiling 0.9 …` (and
+`--unplug 5`).
 
 ## Flash, memory, updating
 
-- The app is 1.65 MB (1,652,572 bytes as built). `BOOT_SRAM` holds at most 480 KB, so
+- The app is 1.66 MB (1,655,500 bytes as built). `BOOT_SRAM` holds at most 480 KB, so
   `daisy/Makefile` builds `APP_TYPE = BOOT_QSPI`: the app lives in the
   Seed's 8 MB QSPI flash and the Daisy bootloader starts it.
 - **Updating through the enclosure's USB-C** (wired to D29/D30, pins 36/37)

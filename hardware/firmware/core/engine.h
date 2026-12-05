@@ -14,6 +14,7 @@
  */
 #pragma once
 #include "rt.h"
+#include <atomic>
 
 namespace els {
 
@@ -30,10 +31,12 @@ struct EngineConfig {
   void* mem = nullptr; size_t memBytes = 0;   /* delay lines + phrase pool + render arena are carved from this */
   uint32_t seed = 1;
   int maxRendersPerTick = 3;                  /* fairness: how many phrases one tick may render */
+  float settleSeconds = 0.25f;                /* the place changes once the knobs have rested on it this long */
+  uint32_t startSample = 0;                   /* the sample clock's first value (tests start it just short of its 24.8 h wrap) */
 };
 struct Stats {
   int voices = 0, peakVoices = 0, agents = 0;
-  uint32_t phrases = 0, dropped = 0, overflows = 0, ticks = 0;
+  uint32_t phrases = 0, dropped = 0, overflows = 0, ticks = 0, resets = 0, castCut = 0, siteChanges = 0;
   size_t arenaPeak = 0, poolPeak = 0, poolBytes = 0, arenaBytes = 0;
   float tF = 0, sunEl = 0, rain = 0, gust = 0;
   uint32_t biome = 0, realm = 0;
@@ -42,7 +45,11 @@ struct Stats {
 class Engine {
  public:
   void init(const EngineConfig& cfg);
-  void setControls(const Controls& c) { ctl_ = c; }
+  /* may be called from the audio interrupt while service() runs in the main loop: the controls are
+     handed over under a sequence count, so service() never acts on half of an update (a new latitude
+     with the old longitude is a different place) */
+  void setControls(const Controls& c) { seq_ = seq_ + 1; ctlIn_ = c; seq_ = seq_ + 1; }
+  bool ok() const { return ok_; }   /* false: init() was given too little memory; process() then plays silence */
   void service();
   void process(float* outL, float* outR, int n);
   const Stats& stats() const { return st_; }
@@ -54,7 +61,9 @@ class Engine {
   enum { MAXV = 64, MAXA = 256, MAXBLK = 64, NTAP = 11, NFDN = 8, NGATE = 32 };
   struct BQ { float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0; };
   struct Voice {
-    volatile uint8_t state = 0;     /* 0 free · 1 playing (owned by process) · 2 done (service reclaims) */
+    /* 0 free · 1 playing (owned by process) · 2 done (service reclaims). the one thing the two sides
+       hand each other: service() fills a free voice and then stores 1; process() stores 2 when it ends */
+    std::atomic<uint8_t> state{0};
     uint8_t dest = 0;               /* 0 the field · 1 a dub chord stab · 2 a dub sub pulse */
     const int16_t* data = nullptr; int n = 0; uint32_t off = 0, len = 0;
     uint32_t start = 0; double pos = 0; float step = 1, scale = 1;
@@ -102,7 +111,10 @@ class Engine {
   void springRun(const float* inL, const float* inR, float* outL, float* outR, int n);
   void dubRun(float* dubL, float* dubR, const float* stab, const float* sub, float* sumL, float* sumR, float* wetL, float* wetR, int n);
 
+  void resetAudioState();
   EngineConfig cfg_; Controls ctl_; Stats st_; Env env_;
+  Controls ctlIn_; volatile uint32_t seq_ = 0; bool ok_ = false;
+  int pendCell_ = -1; double pendT_ = 0;
   float sr_ = 48000;
   Arena arena_;
   int16_t* pool_ = nullptr; uint32_t poolN_ = 0;

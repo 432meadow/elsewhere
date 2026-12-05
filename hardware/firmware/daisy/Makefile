@@ -26,6 +26,11 @@ BOOT_BIN ?= $(LIBDAISY_DIR)/core/dsy_bootloader_v6_4-extdfu-2000ms.bin
 CPP_SOURCES = main.cpp ../core/engine.cpp ../core/voices.cpp
 C_INCLUDES += -I../core
 C_DEFS += -DELS_FASTMATH
+
+# jack sensing on D8 and the speaker voicing, in firmware (PINS.md). on, as the box is wired.
+# `make clean && make SPEAKER_SENSE=0` builds without it: D8 untouched, always the stereo mix.
+SPEAKER_SENSE ?= 1
+C_DEFS += -DSPEAKER_SENSE=$(SPEAKER_SENSE)
 CPP_STANDARD = -std=gnu++17
 OPT = -O2
 

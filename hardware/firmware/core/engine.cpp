@@ -36,8 +36,11 @@ float Engine::kv(const KV* t, Str k, int col, float dflt) const { const KV* r = 
 
 /* ================================================================ init == */
 void Engine::init(const EngineConfig& cfg) {
-  cfg_ = cfg; sr_ = cfg.sampleRate; SR = sr_;
+  cfg_ = cfg; sr_ = cfg.sampleRate; SR = sr_; ok_ = false; g_eng = this; st_ = Stats();
   const float k = sr_ / 48000.f;
+  { /* too little memory to be worth starting: say so, and stay silent, instead of writing past the block */
+    const size_t lines = (size_t)(sr_ * 1.7f) * 6 + (size_t)(12000 * k) + (size_t)(0.09f * sr_) + 64;
+    if (!cfg.mem || cfg.memBytes < lines * sizeof(float) + ((size_t)3 << 20)) { st_ = Stats(); return; } }
   float* m = (float*)cfg.mem; size_t left = cfg.memBytes / sizeof(float);
   auto take = [&](int n) { float* p = m; std::memset(p, 0, (size_t)n * sizeof(float)); m += n; left -= (size_t)n; return p; };
   echoN_ = (int)(sr_ * 1.7f); for (int c = 0; c < 2; c++) echoBuf_[c] = take(echoN_);
@@ -69,8 +72,10 @@ void Engine::init(const EngineConfig& cfg) {
   { const float gr0 = (1 / 2.5f - 1) * 18 * 18 / 60; makeup_ = powf(10, -0.6f * gr0 / 20); }
   bqLP(dub_.lp, 1250, 0.6f, sr_); bqLP(dub_.lp2, 1750, 0.4f, sr_); bqHP(dub_.hp, 290, 1, sr_);
   calibrate();
-  for (Voice& v : v_) v.state = 0;
-  cell_ = -1; lastTick_ = -1;
+  for (Voice& v : v_) v.state.store(0);
+  cell_ = -1; lastTick_ = -1; pendCell_ = -1;
+  samples_ = cfg.startSample; lastLo_ = cfg.startSample; hi_ = 0;
+  ok_ = true;
 }
 
 double Engine::now() const { return (double)(hi_ + lastLo_) / sr_; }
@@ -83,26 +88,42 @@ const char* Engine::biomeName() const {
 
 /* ============================================================ service == */
 void Engine::service() {
+  if (!ok_) return;
+  { Controls c; uint32_t s; do { s = seq_; c = ctlIn_; } while ((s & 1) || s != seq_);   /* a whole set of controls, or try again */
+    /* whatever arrives, the engine only ever sees numbers it can stand on */
+    auto fin = [](float x, float keep) { return (x == x && x > -1e9f && x < 1e9f) ? x : keep; };
+    c.lat = clampf(fin(c.lat, ctl_.lat), -90, 90);
+    c.lon = fin(c.lon, ctl_.lon); c.lon = (float)(c.lon - 360.0 * std::floor((c.lon + 180.0) / 360.0)); if (!(c.lon >= -180 && c.lon < 180)) c.lon = -180;
+    c.season = fin(c.season, ctl_.season); c.season -= std::floor(c.season); if (!(c.season >= 0 && c.season < 1)) c.season = 0;
+    c.tod = fin(c.tod, ctl_.tod); c.tod -= std::floor(c.tod); if (!(c.tod >= 0 && c.tod < 1)) c.tod = 0;
+    c.density = clampf(fin(c.density, ctl_.density), 0, 1); c.volume = clampf(fin(c.volume, ctl_.volume), 0, 1);
+    ctl_ = c; }
   const uint32_t lo = samples_;
   if (lo < lastLo_) hi_ += (uint64_t)1 << 32;
   lastLo_ = lo;
   const double t = now();
   reclaim();
   const Tables& T = tables();
-  float lon = ctl_.lon; while (lon < -180) lon += 360; while (lon >= 180) lon -= 360;
+  const float lon = ctl_.lon;
   int i = (int)((lon + 180) / T.deg); if (i >= T.nx) i = T.nx - 1;
   int j = (int)((clampf(ctl_.lat, -90, 90) + 90) / T.deg); if (j >= T.ny) j = T.ny - 1;
   const int cell = j * T.nx + i;
   site.lat = clampf(ctl_.lat, -89.9f, 89.9f); site.lon = lon;
   P.density = ctl_.density;
-  if (cell != cell_) setSite(cell);
+  /* a knob on its way somewhere crosses many places; only the one it comes to rest on is visited */
+  if (cell == cell_) pendCell_ = -1;
+  else { if (cell != pendCell_) { pendCell_ = cell; pendT_ = t; }
+    if (cell_ < 0 || t - pendT_ >= cfg_.settleSeconds) { setSite(cell); pendCell_ = -1; st_.siteChanges++; } }
+  if (cell_ >= 0 && cell != cell_) {   /* still on the old place: keep its own coordinates under the sun */
+    const int cj = cell_ / T.nx, ci = cell_ % T.nx;
+    site.lat = clampf(-90 + (cj + 0.5f) * T.deg, -89.9f, 89.9f); site.lon = -180 + (ci + 0.5f) * T.deg; }
   if (ctl_.dub != dub_.on) { if (ctl_.dub) startDub(); else stopDub(); }
   if (lastTick_ < 0 || t - lastTick_ >= 0.18) { lastTick_ = t; tick(t); }
 }
 
 void Engine::reclaim() {
   int n = 0; uint32_t used = 0;
-  for (Voice& v : v_) { if (v.state == 2) v.state = 0; if (v.state == 1) { n++; used += v.len; } }
+  for (Voice& v : v_) { uint8_t s = v.state.load(std::memory_order_acquire); if (s == 2) { v.state.store(0, std::memory_order_release); s = 0; } if (s == 1) { n++; used += v.len; } }
   st_.voices = n; if (n > st_.peakVoices) st_.peakVoices = n;
   if ((size_t)used * 2 > st_.poolPeak) st_.poolPeak = (size_t)used * 2;
   if (arena_.peak > st_.arenaPeak) st_.arenaPeak = arena_.peak;
@@ -377,7 +398,7 @@ void Engine::buildCast() {
   arng_ = Mulberry{ mix32(keyh_, mix32(ID("cast"), (uint32_t)doy_)) };
   frng_ = Mulberry{ mix32(keyh_, mix32(ID("frogs"), (uint32_t)doy_)) }; frogsOn_ = true; frogsUntil_ = -1;
   uint32_t list[160]; int n = 0;
-  auto add = [&](const uint32_t* ids) { if (ids) for (; *ids && n < 160; ++ids) list[n++] = *ids; };
+  auto add = [&](const uint32_t* ids) { if (ids) for (; *ids; ++ids) { if (n < 160) list[n++] = *ids; else { st_.castCut++; break; } } };
   const Str b = site.biome, realm = site.realm;
   const uint32_t rh = realm.h;
   /* the night sky's passage, put first so the density gate cuts it last */
@@ -427,6 +448,7 @@ void Engine::buildCast() {
     if (id == ID("sandhill") && !(w.marsh || b.h == ID("flwet") || b.h == ID("tgrass"))) continue;
     if (iceland && (id == ID("crow_eu") || id == ID("wolf") || id == ID("nightcranes"))) continue;
     const int nn = (int)ri2(arng_, d.n0, d.n1);
+    if (nAg_ + nn > MAXA) st_.castCut++;
     for (int q = 0; q < nn && nAg_ < MAXA; q++) {
       Agent& a = ag_[nAg_++]; a = Agent();
       a.sp = &sp; a.dist = (float)ru2(arng_, d.dist0, d.dist1); a.pan = (float)ru2(arng_, -0.9, 0.9); a.nextT = -1;
@@ -601,12 +623,12 @@ float Engine::play(Buf x, double when, const PlayO& o) {
   if (!x.p || x.n < 2 || arena_.overflow) return 0;
   const float durS = (float)((double)x.n * o.srDiv / sr_);
   Voice* v = nullptr;
-  for (Voice& c : v_) if (c.state == 0) { v = &c; break; }
+  for (Voice& c : v_) if (c.state.load(std::memory_order_acquire) == 0) { v = &c; break; }
   if (!v) { st_.dropped++; return durS; }
   /* first fit among the phrases still sounding */
   uint32_t at = 0; bool moved = true;
   while (moved) { moved = false;
-    for (const Voice& c : v_) if (c.state && c.len && at < c.off + c.len && c.off < at + (uint32_t)x.n) { at = c.off + c.len; moved = true; } }
+    for (const Voice& c : v_) if (c.state.load(std::memory_order_acquire) && c.len && at < c.off + c.len && c.off < at + (uint32_t)x.n) { at = c.off + c.len; moved = true; } }
   if (at + (uint32_t)x.n > poolN_) { st_.dropped++; return durS; }
   float pk = 0; for (int i = 0; i < x.n; i++) { const float a = std::fabs(x.p[i]); if (a > pk) pk = a; }
   if (!(pk > 0) || !(pk < 1e6f)) return durS;
@@ -631,7 +653,7 @@ float Engine::play(Buf x, double when, const PlayO& o) {
   }
   const double tn = now(); if (when < tn) when = tn;
   v->start = (uint32_t)(uint64_t)(when * sr_);
-  v->state = 1;   /* published: from here it belongs to process() */
+  v->state.store(1, std::memory_order_release);   /* published: everything above is written before this, and from here it belongs to process() */
   return durS;
 }
 
@@ -812,6 +834,23 @@ void Engine::calibrate() {
       for (int j = 0; j < 24; j++) { std::memset(spAp_[c][j], 0, sizeof spAp_[c][j]); spApW_[c][j] = 0; } }
   }
 }
+void Engine::resetAudioState() {
+  for (int c = 0; c < 2; c++) { std::memset(echoBuf_[c], 0, sizeof(float) * (size_t)echoN_); echoLp_[c] = 0; revLp_[c] = 0; spLp_[c] = 0;
+    std::memset(spLine_[c], 0, sizeof(float) * (size_t)spN_[c]); std::memset(spAp_[c], 0, sizeof spAp_[c]);
+    for (int a = 0; a < 4; a++) std::memset(ap_[c][a], 0, sizeof(float) * (size_t)apN_[c][a]);
+    for (int l = 0; l < 2; l++) std::memset(dub_.line[l][c], 0, sizeof(float) * (size_t)dub_.lineN);
+    dub_.lastA[c] = dub_.lastB[c] = 0; }
+  for (int k = 0; k < NFDN; k++) std::memset(fdn_[k], 0, sizeof(float) * (size_t)fdnN_[k]);
+  std::memset(dub_.z, 0, sizeof dub_.z); dub_.throwG = 0; dub_.duck = 1.5f; dub_.duckPh = -1;
+  if (!(dub_.dA == dub_.dA)) dub_.dA = dub_.dAT; if (!(dub_.dB == dub_.dB)) dub_.dB = dub_.dBT;
+  if (!(dub_.lpF > 20 && dub_.lpF < 20000)) dub_.lpF = dub_.lpT = 1250; if (!(dub_.hpF > 20 && dub_.hpF < 20000)) dub_.hpF = dub_.hpT = 290;
+  if (!(dub_.mixG == dub_.mixG)) dub_.mixG = 0;
+  for (Tap& t : tap_) { std::memset(t.z, 0, sizeof t.z); if (!(t.g == t.g)) t.g = 0; }
+  if (!(echoD_ == echoD_)) echoD_ = echoDT_;
+  if (!(revOut_ == revOut_)) revOut_ = revOutT_;
+  compEnv_ = 0; compG_ = 1;
+  for (Voice& v : v_) if (v.state.load(std::memory_order_acquire) == 1) v.state.store(2, std::memory_order_release);
+}
 static inline float tanhish(float x) { x = clampf(x, -3, 3); const float x2 = x * x; return x * (27 + x2) / (27 + 9 * x2); }
 
 /* the tape loop (index.html: buildDub): throw gate -> two lowpasses -> highpass ->
@@ -865,6 +904,7 @@ void Engine::dubRun(float* dubL, float* dubR, const float* stab, const float* su
 }
 
 void Engine::process(float* outL, float* outR, int total) {
+  if (!ok_) { for (int i = 0; i < total; i++) outL[i] = outR[i] = 0; return; }
   float sumL[MAXBLK], sumR[MAXBLK], wetL[MAXBLK], wetR[MAXBLK], ecL[MAXBLK], ecR[MAXBLK], dbL[MAXBLK], dbR[MAXBLK], stab[MAXBLK], sub[MAXBLK];
   float rvL[MAXBLK], rvR[MAXBLK];
   for (int done = 0; done < total;) {
@@ -878,7 +918,7 @@ void Engine::process(float* outL, float* outR, int total) {
     while (gateR_ != gateW_ && (int32_t)(gate_[gateR_].t - t0) <= 0) { dub_.throwT = gate_[gateR_].target; gateR_ = (gateR_ + 1) % NGATE; }
     /* ---- the voices: buffer -> distance lowpass -> gain -> pan -> dry / reverb / echo / dub sends */
     for (Voice& v : v_) {
-      if (v.state != 1) continue;
+      if (v.state.load(std::memory_order_acquire) != 1) continue;
       const int32_t d = (int32_t)(v.start - t0);
       if (d >= n) continue;
       int i = d > 0 ? d : 0;
@@ -887,7 +927,7 @@ void Engine::process(float* outL, float* outR, int total) {
       const bool anyEcho = v.echo > 0, anyDub = v.dub > 0;
       for (; i < n; i++) {
         const int ip = (int)pos;
-        if (ip >= last) { v.state = 2; break; }
+        if (ip >= last) { v.state.store(2, std::memory_order_release); break; }
         const float fr = (float)(pos - ip), s0 = v.data[ip], s = (s0 + (v.data[ip + 1] - s0) * fr) * v.scale;
         pos += step;
         const float y = c.b0 * s + z1; z1 = c.b1 * s - c.a1 * y + z2; z2 = c.b2 * s - c.a2 * y;
@@ -943,12 +983,20 @@ void Engine::process(float* outL, float* outR, int total) {
     for (int i = 0; i < n; i++) { wetL[i] *= wetGain_; wetR[i] *= wetGain_; }
     reverbRun(wetL, wetR, rvL, rvR, n);
     /* ---- the compressor that only guards (-18 dB, 2.5:1, soft knee, 12 / 250 ms), then the master */
-    const float vol = ctl_.volume * 0.9f;
+    const float vIn = ctlIn_.volume; const float vol = (vIn == vIn ? clampf(vIn, 0, 1) : 0) * 0.9f;
     for (int i = 0; i < n; i += 16) {
       const int m = n - i < 16 ? n - i : 16;
-      float pk = 0;
-      for (int k = 0; k < m; k++) { sumL[i + k] += rvL[i + k]; sumR[i + k] += rvR[i + k];
+      float pk = 0, chk = 0;
+      for (int k = 0; k < m; k++) { sumL[i + k] += rvL[i + k]; sumR[i + k] += rvR[i + k]; chk += sumL[i + k] + sumR[i + k];
         const float a = std::fabs(sumL[i + k]), b = std::fabs(sumR[i + k]); if (a > pk) pk = a; if (b > pk) pk = b; }
+      if (!(chk == chk) || !(pk < 64.f)) {
+        /* something in a feedback path has gone to infinity or not-a-number. it would never come back by
+           itself: clear every line and filter, drop what is playing, give silence for this block, go on */
+        resetAudioState(); st_.resets++;
+        for (int k = done; k < total; k++) outL[k] = outR[k] = 0;
+        samples_ = t0 + (uint32_t)(total - done);
+        return;
+      }
       const float L = 20 * log10f(pk + 1e-9f), over = L + 18;
       const float gr = over <= 0 ? 0 : over < 30 ? (1 / 2.5f - 1) * over * over / 60 : (1 / 2.5f - 1) * (over - 15);
       const float tc = gr < compEnv_ ? 0.012f : 0.25f;
@@ -957,8 +1005,9 @@ void Engine::process(float* outL, float* outR, int total) {
       for (int k = 0; k < m; k++) {
         const float g = (g0 + (g1 - g0) * (k + 1) / m) * vol;
         float l = sumL[i + k] * g, r = sumR[i + k] * g;
-        if (l > 0.9f) l = 0.9f + 0.1f * tanhish((l - 0.9f) * 10); else if (l < -0.9f) l = -0.9f + 0.1f * tanhish((l + 0.9f) * 10);
-        if (r > 0.9f) r = 0.9f + 0.1f * tanhish((r - 0.9f) * 10); else if (r < -0.9f) r = -0.9f + 0.1f * tanhish((r + 0.9f) * 10);
+        /* the last word: above 0.85 the output bends, and it can never pass 0.98 of full scale */
+        if (l > 0.85f) l = 0.85f + 0.13f * tanhish((l - 0.85f) / 0.13f); else if (l < -0.85f) l = -0.85f + 0.13f * tanhish((l + 0.85f) / 0.13f);
+        if (r > 0.85f) r = 0.85f + 0.13f * tanhish((r - 0.85f) / 0.13f); else if (r < -0.85f) r = -0.85f + 0.13f * tanhish((r + 0.85f) / 0.13f);
         outL[done + i + k] = l; outR[done + i + k] = r;
       }
       compG_ = g1;

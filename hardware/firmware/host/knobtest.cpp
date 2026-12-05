@@ -5,6 +5,7 @@
  *   3. a slow steady turn of the longitude knob: no step bigger than a degree or two, little lag.
  *   4. the button: a 5 ms bounce is ignored, a held press counts. */
 #include "../daisy/knobs.h"
+#include "../daisy/speaker.h"
 #include <cstdio>
 #include <cstdlib>
 using namespace els;
@@ -34,7 +35,7 @@ int main() {
     for (float& x : f.v) x = 1; Controls b; for (int n = 0; n < 1000; n++) b = k.read(f);
     const bool ok = a.lat == -90 && b.lat == 90 && fabsf(m.lat) < 1 && a.lon == -180 && b.lon == 180 && fabsf(m.lon) < 1.5f
       && a.season == 0 && b.season > 0.999f && fabsf(m.season - 0.5f) < 0.01f
-      && fabsf(a.tod - 0.5f) < 0.002f && fabsf(b.tod - 0.5f) < 0.002f && (m.tod < 0.005f || m.tod > 0.995f)
+      && (a.tod < 0.002f || a.tod > 0.998f) && (b.tod < 0.002f || b.tod > 0.998f) && fabsf(m.tod - 0.5f) < 0.005f
       && a.volume == 0 && b.volume == 1 && fabsf(m.volume - 0.25f) < 0.02f && a.density == 0 && b.density == 1;
     printf("left / centre / right:  lat %.1f / %.1f / %.1f   lon %.1f / %.1f / %.1f   day of year %.0f / %.0f / %.0f\n"
            "                        hour %.2f / %.2f / %.2f   volume %.2f / %.2f / %.2f  %s\n",
@@ -51,5 +52,17 @@ int main() {
     f.b = true; bool held = false; for (int n = 0; n < 40; n++) held = k.read(f).dub;
     printf("button: 5 ms bounce %s, held press %s  %s\n", bounced ? "counted" : "ignored", held ? "counted" : "missed", !bounced && held ? "ok" : "FAIL");
     if (bounced || !held) fails++; }
+  { /* the jack's sense line. unplugged while a 38 Hz sub pulse on the ring lifts the line high for 40 % of every cycle;
+       then plugged in (a clean high); then a 20 ms glitch low while plugged; then a line that never says anything */
+    JackSense j(60); bool start = j.plug(); int tUnplug = -1;
+    for (int ms = 0; ms < 2000; ms++) { const bool high = fmodf(ms, 26.3f) < 10.5f; if (!j.poll(high) && tUnplug < 0) tUnplug = ms; }
+    const bool stayed = !j.plug(); int tPlug = -1;
+    for (int ms = 0; ms < 500; ms++) if (j.poll(true) && tPlug < 0) tPlug = ms;
+    bool glitch = false; for (int ms = 0; ms < 20; ms++) glitch |= !j.poll(false); for (int ms = 0; ms < 300; ms++) glitch |= !j.poll(true);
+    JackSense f(60); bool floats = true; for (int ms = 0; ms < 5000; ms++) floats &= f.poll(true);
+    const bool ok = start && tUnplug > 0 && tUnplug < 600 && stayed && tPlug > 0 && tPlug < 100 && !glitch && floats;
+    printf("jack sense: starts as plug; unplugged under sub-bass on the line, seen after %d ms and held; plug seen after %d ms;\n"
+           "            20 ms glitch %s; a line stuck high stays on the stereo fallback: %s  %s\n",
+      tUnplug, tPlug, glitch ? "counted" : "ignored", floats ? "yes" : "NO", ok ? "ok" : "FAIL"); if (!ok) fails++; }
   return fails;
 }

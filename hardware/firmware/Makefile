@@ -3,14 +3,16 @@
 #   make gen     regenerate core/gen/* from ../../index.html (voices + tables; the grid only if missing)
 #   make grid    regenerate the 0.5 degree site grid too (about five minutes)
 #   make         build build/elsewhere (the WAV renderer) and build/voicetest
-#   make check   the knob handling; then every species, C++ against the site's own JavaScript
+#   make check   the knob handling; the stress run (every place, clock wrap, random knobs, low memory);
+#                then every species, C++ against the site's own JavaScript, twice: with libm, and with
+#                the single-precision maths the Daisy build uses
 #   make wavs    render the contrasting scenes into build/wav/ and print their measurements
 CXX      ?= c++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wno-unused
 B        := build
 CORE     := core/rt.h core/engine.h core/natives.inc core/gen/voices.inc core/gen/tables.inc core/gen/grid.inc
 
-all: $(B)/elsewhere $(B)/voicetest $(B)/knobtest
+all: $(B)/elsewhere $(B)/voicetest $(B)/knobtest $(B)/stress
 
 $(B)/voices.o: core/voices.cpp $(CORE) | $(B)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
@@ -19,6 +21,13 @@ $(B)/engine.o: core/engine.cpp $(CORE) | $(B)
 $(B)/elsewhere: host/main.cpp $(B)/engine.o $(B)/voices.o daisy/speaker.h
 	$(CXX) $(CXXFLAGS) host/main.cpp $(B)/engine.o $(B)/voices.o -o $@
 $(B)/voicetest: host/voicetest.cpp $(B)/voices.o
+	$(CXX) $(CXXFLAGS) $^ -o $@
+# the same voices with the Daisy build's single-precision maths (ELS_FASTMATH), so that path is tested too
+$(B)/voices-fast.o: core/voices.cpp $(CORE) | $(B)
+	$(CXX) $(CXXFLAGS) -DELS_FASTMATH -c $< -o $@
+$(B)/voicetest-fast: host/voicetest.cpp $(B)/voices-fast.o
+	$(CXX) $(CXXFLAGS) -DELS_FASTMATH $^ -o $@
+$(B)/stress: host/stress.cpp $(B)/engine.o $(B)/voices.o
 	$(CXX) $(CXXFLAGS) $^ -o $@
 $(B)/knobtest: host/knobtest.cpp daisy/knobs.h core/engine.h | $(B)
 	$(CXX) $(CXXFLAGS) $< -o $@
@@ -32,11 +41,14 @@ gen: tools/node_modules
 grid: tools/node_modules
 	cd tools && node extract.js --grid --deg 0.5
 
-check: $(B)/voicetest $(B)/knobtest tools/node_modules
+check: $(B)/voicetest $(B)/voicetest-fast $(B)/knobtest $(B)/stress tools/node_modules
 	$(B)/knobtest
+	$(B)/stress
 	$(B)/voicetest > $(B)/cpp.txt
 	cd tools && node reference.js > ../$(B)/js.txt
 	cd tools && node compare.js ../$(B)/cpp.txt ../$(B)/js.txt
+	$(B)/voicetest-fast > $(B)/cpp-fast.txt
+	cd tools && node compare.js ../$(B)/cpp-fast.txt ../$(B)/js.txt --fast
 
 R := $(B)/elsewhere --seconds 90
 wavs: $(B)/elsewhere

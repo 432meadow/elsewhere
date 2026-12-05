@@ -30,7 +30,7 @@ struct KnobConfig {
   float latPole = 0.02f;                    /* this much travel at each end is the pole itself */
   float lonLeft = -180, lonRight = 180;     /* Greenwich at centre; the seam is the mid-Pacific date line */
   float seasonLeft = 0, seasonRight = 1;    /* 1 January .. 31 December, as a fraction of the year */
-  float timeLeft = 0.5f, timeRight = 1.5f;  /* fractions of a day: noon, through midnight at centre, to noon */
+  float timeLeft = 0.0f, timeRight = 1.0f;  /* fractions of a day: midnight, through noon at centre, to midnight */
   float volumeCurve = 2;                    /* a linear pot made to sound even: volume = travel ^ this */
 
   /* ---- how the knobs are read ---- */
