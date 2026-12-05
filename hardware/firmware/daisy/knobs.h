@@ -37,7 +37,9 @@ struct KnobConfig {
   float pollHz = 1000;                      /* how often read() is called */
   float smoothMs = 40;                      /* smoothing time constant */
   float band = 0.0035f;                     /* dead band, as a fraction of travel (about 1.3 degrees of longitude) */
-  float lo = 0.004f, hi = 0.996f;           /* what the ADC reads at the ends: a pot never quite reaches its rails */
+  float lo = 0.02f, hi = 0.98f;             /* the last 2 % of travel at each end counts as the end: a pot's track has some resistance
+                                               left at its stops (up to a per cent or so), and midnight, 31 December, silence and
+                                               density 0 must all be reachable on any pot */
   int buttonDebounce = 20;                  /* polls the button must hold before it counts */
 };
 

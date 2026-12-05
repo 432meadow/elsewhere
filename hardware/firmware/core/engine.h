@@ -16,6 +16,13 @@
 #include "rt.h"
 #include <atomic>
 
+/* nothing may be moved across this by the compiler: used where the main loop and the audio interrupt hand over */
+#if defined(__GNUC__) || defined(__clang__)
+#define ELS_BARRIER() __asm__ __volatile__("" ::: "memory")
+#else
+#define ELS_BARRIER() ((void)0)
+#endif
+
 namespace els {
 
 struct Controls {
@@ -32,11 +39,13 @@ struct EngineConfig {
   uint32_t seed = 1;
   int maxRendersPerTick = 3;                  /* fairness: how many phrases one tick may render */
   float settleSeconds = 0.25f;                /* the place changes once the knobs have rested on it this long */
+  float dubHorizon = 3.0f;                    /* how far ahead the dub's beats are laid down: longer than any one render should take */
+  void (*afterRender)(void*) = nullptr; void* afterRenderArg = nullptr;   /* tests: called after each phrase is rendered (a slow processor is played here) */
   uint32_t startSample = 0;                   /* the sample clock's first value (tests start it just short of its 24.8 h wrap) */
 };
 struct Stats {
   int voices = 0, peakVoices = 0, agents = 0;
-  uint32_t phrases = 0, dropped = 0, overflows = 0, ticks = 0, resets = 0, castCut = 0, siteChanges = 0;
+  uint32_t phrases = 0, dropped = 0, overflows = 0, ticks = 0, resets = 0, castCut = 0, siteChanges = 0, dubLate = 0;
   size_t arenaPeak = 0, poolPeak = 0, poolBytes = 0, arenaBytes = 0;
   float tF = 0, sunEl = 0, rain = 0, gust = 0;
   uint32_t biome = 0, realm = 0;
@@ -48,13 +57,14 @@ class Engine {
   /* may be called from the audio interrupt while service() runs in the main loop: the controls are
      handed over under a sequence count, so service() never acts on half of an update (a new latitude
      with the old longitude is a different place) */
-  void setControls(const Controls& c) { seq_ = seq_ + 1; ctlIn_ = c; seq_ = seq_ + 1; }
+  void setControls(const Controls& c) { seq_ = seq_ + 1; ELS_BARRIER(); ctlIn_ = c; ELS_BARRIER(); seq_ = seq_ + 1; }
   bool ok() const { return ok_; }   /* false: init() was given too little memory; process() then plays silence */
   void service();
   void process(float* outL, float* outR, int n);
   const Stats& stats() const { return st_; }
   Env env() const { return env_; }
-  double now() const;
+  double now() const;   /* the main loop's side only. reads the sample clock as it stands, also in the middle of a long render */
+  void testPoison() { echoLp_[0] = std::nanf(""); }   /* tests: put a not-a-number into a feedback path */
   const char* biomeName() const;
 
   /* ---- everything below is the engine's own ---- */
@@ -64,6 +74,7 @@ class Engine {
     /* 0 free · 1 playing (owned by process) · 2 done (service reclaims). the one thing the two sides
        hand each other: service() fills a free voice and then stores 1; process() stores 2 when it ends */
     std::atomic<uint8_t> state{0};
+    uint32_t gen = 0;               /* which run of the dub it belongs to */
     uint8_t dest = 0;               /* 0 the field · 1 a dub chord stab · 2 a dub sub pulse */
     const int16_t* data = nullptr; int n = 0; uint32_t off = 0, len = 0;
     uint32_t start = 0; double pos = 0; float step = 1, scale = 1;
@@ -118,7 +129,8 @@ class Engine {
   float sr_ = 48000;
   Arena arena_;
   int16_t* pool_ = nullptr; uint32_t poolN_ = 0;
-  volatile uint32_t samples_ = 0; uint32_t lastLo_ = 0; uint64_t hi_ = 0;
+  volatile uint32_t samples_ = 0; mutable uint32_t lastLo_ = 0; mutable uint64_t hi_ = 0;
+  std::atomic<bool> resetReq_{false};   /* the audio side asks; the main loop clears the lines; silence meanwhile */
   double lastTick_ = -1;
   Voice v_[MAXV];
   Agent ag_[MAXA]; int nAg_ = 0; int agStart_ = 0;
@@ -162,7 +174,8 @@ class Engine {
     BQ lp, lp2, hp; float z[3][2][2] = {}; float* line[2][2] = {{nullptr, nullptr}, {nullptr, nullptr}}; int lineN = 0, w = 0;
     float duck = 1.5f; int duckPh = -1; float lastA[2] = {0, 0}, lastB[2] = {0, 0};
   } dub_;
-  struct { uint32_t t; float target; } gate_[NGATE]; volatile uint32_t gateW_ = 0, gateR_ = 0;
+  struct { uint32_t t; float target; uint32_t gen; } gate_[NGATE]; volatile uint32_t gateW_ = 0, gateR_ = 0;
+  volatile uint32_t dubGen_ = 0; uint32_t dubGenSeen_ = 0;   /* stopping the dub starts a new run: the audio side drops what the old one left queued */
   /* spring */
   float* spLine_[2] = {nullptr, nullptr}; int spN_[2] = {0, 0}, spW_[2] = {0, 0}; float spAp_[2][24][9] = {}; int spApW_[2][24] = {};
   float spLp_[2] = {0, 0}, spOut_ = 1;

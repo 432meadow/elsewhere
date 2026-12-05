@@ -10,6 +10,16 @@
  *                                        the rendering of each phrase. a long
  *                                        phrase takes the loop a while; the
  *                                        callback goes on playing meanwhile.
+ *
+ * what keeps a sealed box from needing to be opened:
+ *   a crash                 any processor fault stops the sound and restarts the box (about 2 s of silence)
+ *   a hang                  the hardware watchdog restarts it if the audio callback stops, or if the main
+ *                           loop has not come round for MAIN_LOOP_LIMIT_S
+ *   an update               dub button IN and density fully LEFT at switch-on: the box stays in its
+ *                           bootloader and waits for `make update` through the USB-C socket
+ *   too slow a processor    the Seed's own LED (inside the box; for the bench) blinks for two seconds
+ *                           whenever a block of audio took more than 90 % of its time. `make LOG=1` adds
+ *                           a line of measurements every two seconds on the Seed's micro-USB serial port.
  */
 #include "daisy_seed.h"
 #include "../core/engine.h"
@@ -30,7 +40,16 @@
 
 using namespace daisy;
 
+#ifndef ELS_LOG
+#define ELS_LOG 0
+#endif
+
 /* ---- the build's constants ---- */
+static const int   BLOCK = 48;                    /* samples per audio callback: 1 ms */
+static const int   MAIN_LOOP_LIMIT_S = 60;        /* the main loop renders phrases and one pass can take seconds; a pass longer than this
+                                                     is taken for a hang and the watchdog is left to restart the box (within 33 s more) */
+static const float OVERLOAD = 0.9f;               /* a callback that takes more than this much of its block is reported on the LED */
+static const float BOOT_DENSITY_BELOW = 0.03f;    /* "density fully left", as the ADC reads it (0..1), for the bootloader gesture */
 #if SPEAKER_SENSE
 static const bool  JACK_HIGH_MEANS_PLUG = true;   /* D8 sits near 0.3 V with nothing plugged in (the ring switch pulls it down through
                                                      100k + 10k) and rises to 3.3 V through the 1M when a plug opens the switch */
@@ -62,6 +81,44 @@ struct AdcKnobs : els::KnobSource {
 };
 static AdcKnobs source;
 
+/* ---- crash: mute and restart ----
+   libDaisy's fault handlers stop at a breakpoint, which with no debugger attached locks the core while the
+   audio hardware goes on repeating its last millisecond for ever. its HardFault handler cannot be replaced at
+   link time (it is not weak), so the vector table is copied into RAM and the four fault entries pointed here */
+extern "C" {
+extern uint32_t _estack;
+__attribute__((used, noreturn)) void els_crash(void) {
+  __disable_irq();
+  SAI1_Block_A->CR1 &= ~SAI_xCR1_SAIEN; SAI1_Block_B->CR1 &= ~SAI_xCR1_SAIEN;   /* the codec's clocks stop: silence */
+  NVIC_SystemReset();
+  for (;;) {}
+}
+/* the fault may be a stack that ran out: take a fresh one before calling anything */
+__attribute__((naked, used)) void els_fault(void) { __asm volatile("ldr r0, =_estack\n mov sp, r0\n b els_crash\n"); }
+}
+enum { NVECT = 16 + 150 };                        /* the core's 16 and the STM32H750's 150 interrupts */
+alignas(1024) static uint32_t g_vectors[NVECT];
+static void installFaultHandlers() {
+  const uint32_t* old = (const uint32_t*)SCB->VTOR;
+  for (int i = 0; i < NVECT; i++) g_vectors[i] = old[i];
+  for (int i = 3; i <= 6; i++) g_vectors[i] = (uint32_t)&els_fault;   /* HardFault, MemManage, BusFault, UsageFault */
+  __disable_irq(); SCB->VTOR = (uint32_t)g_vectors; __DSB(); __ISB(); __enable_irq();
+}
+
+/* ---- hang: the independent watchdog, at its longest (32 kHz / 256, 4096 counts: 32.8 s) ----
+   it is fed from the audio callback, and only while the main loop is coming round. so it catches both a
+   dead callback and a hung main loop, and a render of many seconds does not trip it */
+static volatile uint32_t g_blocksSinceMain = 0;
+static uint32_t g_mainLimitBlocks = 60000;
+static void watchdogStart() {
+  IWDG1->KR = 0xCCCC; IWDG1->KR = 0x5555; IWDG1->PR = 6; IWDG1->RLR = 0xFFF;
+  for (int i = 0; i < 2000000 && (IWDG1->SR & (IWDG_SR_PVU | IWDG_SR_RVU)); i++) {}
+  IWDG1->KR = 0xAAAA;
+}
+
+/* ---- load: how much of each millisecond the callback takes ---- */
+static struct { volatile float last = 0, worst = 0; volatile uint32_t overloads = 0; uint32_t ticksPerBlock = 1, blink = 0, n = 0; } g_load;
+
 #if SPEAKER_SENSE
 /* the jack, debounced, once a millisecond; the voicing follows it. done here and not in the main
    loop, because the main loop can be busy rendering a long phrase.
@@ -76,16 +133,34 @@ static void pollJack() {
 #endif
 
 static void AudioCallback(AudioHandle::InputBuffer, AudioHandle::OutputBuffer out, size_t size) {
+  const uint32_t t0 = System::GetTick();
   engine.setControls(knobs.read(source));
   engine.process(out[0], out[1], (int)size);
 #if SPEAKER_SENSE
   pollJack();
   speaker.process(out[0], out[1], (int)size);
 #endif
+  if (g_blocksSinceMain < g_mainLimitBlocks) { g_blocksSinceMain = g_blocksSinceMain + 1; IWDG1->KR = 0xAAAA; }
+  const float load = (float)(System::GetTick() - t0) / g_load.ticksPerBlock;
+  g_load.last = load; if (load > g_load.worst) g_load.worst = load;
+  if (load > OVERLOAD) { g_load.overloads = g_load.overloads + 1; g_load.blink = 2000; }
+  /* the LED: steady = running; blinking = a block ran over in the last two seconds */
+  g_load.n++;
+  if (g_load.blink) { g_load.blink--; hw.SetLed((g_load.n / 50) & 1); } else hw.SetLed(true);
+}
+
+/* dub button in and density fully left, held through 50 ms at switch-on: stay in the bootloader for an update */
+static bool wantsBootloader() {
+  for (int k = 0; k < 10; k++) { if (dubButton.Read() || hw.adc.GetFloat(els::K_DENSITY) >= BOOT_DENSITY_BELOW) return false; System::Delay(5); }
+  return true;
 }
 
 int main(void) {
-  hw.Init();
+  hw.Init(true);                              /* true: 480 MHz. the default is 400 */
+  installFaultHandlers();
+#if ELS_LOG
+  hw.StartLog(false);
+#endif
 
 #if SPEAKER_SENSE
   /* no internal pull-up or pull-down: the pin's own ~40k would swamp the 1M that makes the high level */
@@ -94,7 +169,7 @@ int main(void) {
 #endif
   dubButton.Init(seed::D7, GPIO::Mode::INPUT, GPIO::Pull::PULLUP);     /* pin 8 */
 
-  hw.SetAudioBlockSize(48);
+  hw.SetAudioBlockSize(BLOCK);
   hw.SetAudioSampleRate(SaiHandle::Config::SampleRate::SAI_48KHZ);
 
   AdcChannelConfig adc[els::K_COUNT];
@@ -108,7 +183,7 @@ int main(void) {
   hw.adc.Start();
 
   els::KnobConfig kc;
-  kc.pollHz = hw.AudioSampleRate() / 48;
+  kc.pollHz = hw.AudioSampleRate() / BLOCK;
   knobs.init(kc);
 
 #if SPEAKER_SENSE
@@ -118,6 +193,7 @@ int main(void) {
 #endif
 
   System::Delay(30);                          /* let the ADC fill before the first reading is taken as the truth */
+  if (wantsBootloader()) System::ResetToBootloader(System::BootloaderMode::DAISY_INFINITE_TIMEOUT);
 
   els::EngineConfig cfg;
   cfg.sampleRate = hw.AudioSampleRate();
@@ -127,8 +203,27 @@ int main(void) {
   engine.init(cfg);
   engine.setControls(knobs.read(source));
 
+  g_load.ticksPerBlock = (uint32_t)((float)System::GetTickFreq() * BLOCK / hw.AudioSampleRate());
+  g_mainLimitBlocks = (uint32_t)(MAIN_LOOP_LIMIT_S * hw.AudioSampleRate() / BLOCK);
   hw.StartAudio(AudioCallback);
-  hw.SetLed(true);
+  watchdogStart();
 
-  for (;;) engine.service();
+#if ELS_LOG
+  uint32_t longestUs = 0, lastLog = System::GetNow();
+#endif
+  for (;;) {
+#if ELS_LOG
+    const uint32_t u0 = System::GetUs();
+#endif
+    engine.service();
+    g_blocksSinceMain = 0;
+#if ELS_LOG
+    const uint32_t du = System::GetUs() - u0; if (du > longestUs) longestUs = du;
+    if (System::GetNow() - lastLog >= 2000) { lastLog = System::GetNow(); const els::Stats& s = engine.stats();
+      hw.PrintLine("load %d%% worst %d%% over %d | main loop worst %d ms | voices %d peak %d phrases %d dropped %d half-rate %d resets %d",
+        (int)(g_load.last * 100), (int)(g_load.worst * 100), (int)g_load.overloads, (int)(longestUs / 1000),
+        s.voices, s.peakVoices, (int)s.phrases, (int)s.dropped, (int)s.overflows, (int)s.resets);
+      longestUs = 0; g_load.worst = 0; }
+#endif
+  }
 }

@@ -29,6 +29,13 @@ int main() {
     printf("knobs held still on a cell boundary for 60 s of noise (+-%.1f LSB of 12 bits): %d scene changes, season moved %.5f  %s\n",
       f.noise * 4096, changes, seasonSpan, changes == 0 && seasonSpan < 1e-6f ? "ok" : "FAIL");
     if (changes || seasonSpan >= 1e-6f) fails++; }
+  { /* a real pot keeps some resistance at its stops: at 1.5 % short of each rail every knob must still give its end */
+    Fake f; Knobs k; KnobConfig c; k.init(c); for (float& x : f.v) x = 0.5f; k.read(f);
+    for (float& x : f.v) x = 0.015f; Controls a; for (int n = 0; n < 1000; n++) a = k.read(f);
+    for (float& x : f.v) x = 0.985f; Controls b; for (int n = 0; n < 1000; n++) b = k.read(f);
+    const bool ok = a.volume == 0 && a.density == 0 && a.lat == -90 && a.lon == -180 && a.season == 0 && a.tod == 0
+      && b.volume == 1 && b.density == 1 && b.lat == 90 && b.lon == 180 && b.season > 0.999f && (b.tod == 0 || b.tod > 0.999f);
+    printf("pots that stop 1.5 %% short of the rails still reach both ends of every knob  %s\n", ok ? "ok" : "FAIL"); if (!ok) fails++; }
   { Fake f; Knobs k; KnobConfig c; k.init(c); for (float& x : f.v) x = 0;
     Controls a; for (int n = 0; n < 1000; n++) a = k.read(f);
     for (float& x : f.v) x = 0.5f; Controls m; for (int n = 0; n < 1000; n++) m = k.read(f);

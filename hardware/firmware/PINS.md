@@ -41,8 +41,10 @@ What the ends mean are named constants in `KnobConfig` (`daisy/knobs.h`):
 | season | 1 January | early July | 31 December | `seasonLeft`, `seasonRight` (fractions of the year) |
 | time of day | midnight | noon | midnight | `timeLeft = 0.0`, `timeRight = 1.0` (fractions of a day) |
 
-`lo` / `hi` are what the ADC reads at a pot's two ends (0.004 / 0.996 until
-measured on the built box).
+`lo` / `hi` (0.02 / 0.98): the last 2 % of travel at each end counts as the
+end. A pot keeps some resistance at its stops, and midnight, 31 December,
+silence and density 0 have to be reachable on any pot (`make check` tries
+pots that stop 1.5 % short).
 
 ## Headphones and speaker
 
@@ -90,7 +92,7 @@ voicing on a desk: `build/elsewhere --speaker 1 --ceiling 0.9 …` (and
 
 ## Flash, memory, updating
 
-- The app is 1.66 MB (1,655,500 bytes as built). `BOOT_SRAM` holds at most 480 KB, so
+- The app is 1.66 MB (1,657,228 bytes as built). `BOOT_SRAM` holds at most 480 KB, so
   `daisy/Makefile` builds `APP_TYPE = BOOT_QSPI`: the app lives in the
   Seed's 8 MB QSPI flash and the Daisy bootloader starts it.
 - **Updating through the enclosure's USB-C** (wired to D29/D30, pins 36/37)
@@ -99,9 +101,32 @@ voicing on a desk: `build/elsewhere --speaker 1 --ceiling 0.9 …` (and
   micro-USB before the box is closed: hold BOOT, tap RESET, then
   `make program-boot`. `daisy/Makefile` sets `BOOT_BIN` to libDaisy's
   `core/dsy_bootloader_v6_4-extdfu-2000ms.bin` (the name changes with the
-  libDaisy version). After that, `make program-dfu` through
-  the USB-C socket within the bootloader's grace period after power-on.
-  This is from the documentation; nothing has been flashed here.
+  libDaisy version). This is from the documentation; nothing has been
+  flashed here.
+- **Updating a closed box**, either way:
+  1. Plug the USB-C cable in, run `make update`, *then* switch the box on.
+     `make update` waits for the box to appear (the bootloader listens for
+     2 s after power-on); `make program-dfu` is the same without the wait.
+  2. Or: **dub button pushed IN, density knob fully LEFT, then switch on.**
+     The box goes into its bootloader and stays there, silent, until it is
+     sent something (`make update`). To leave without updating: switch
+     off, turn density up or release the dub button, switch on. The gesture
+     is read once, in the first 80 ms after power-on (`wantsBootloader()`
+     in `daisy/main.cpp`; "fully left" is under 3 % of the ADC's range).
+- **A crash or a hang restarts the box.** Any processor fault stops the
+  sound and resets (libDaisy's own handlers would halt with the last
+  millisecond of audio repeating for ever). The hardware watchdog (32.8 s)
+  is fed from the audio callback, and only while the main loop has come
+  round within `MAIN_LOOP_LIMIT_S` (60 s): a dead callback restarts the
+  box within 33 s, a hung main loop within 93 s. After any restart the
+  bootloader's 2 s pass, then the sound returns.
+- **The processor runs at 480 MHz** (`hw.Init(true)`).
+- **Load.** The Seed's own LED is steady while all is well and blinks for
+  two seconds after any audio block that took over 90 % of its
+  millisecond. `make clean && make LOG=1` builds a bench version that also
+  prints, every 2 s on the Seed's micro-USB serial port: callback load now
+  and worst, overloads, the main loop's longest pass in ms (the longest
+  render), voices, phrases, dropped, half-rate renders, audio resets.
 - 62 MB of the 64 MB SDRAM is handed to the engine as one block
   (`DSY_SDRAM_BSS`): about 2 MB of delay lines, 21 MB of 16-bit phrase pool,
   39 MB of render arena.

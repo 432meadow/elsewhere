@@ -74,11 +74,18 @@ void Engine::init(const EngineConfig& cfg) {
   calibrate();
   for (Voice& v : v_) v.state.store(0);
   cell_ = -1; lastTick_ = -1; pendCell_ = -1;
+  resetReq_.store(false); dubGenSeen_ = dubGen_; gateR_ = gateW_; dub_.on = false; dub_.mixG = dub_.mixT = 0; dub_.throwG = dub_.throwT = 0;
   samples_ = cfg.startSample; lastLo_ = cfg.startSample; hi_ = 0;
   ok_ = true;
 }
 
-double Engine::now() const { return (double)(hi_ + lastLo_) / sr_; }
+/* the sample clock is 32 bits and wraps every 24.8 hours at 48k; this side counts the wraps */
+double Engine::now() const {
+  const uint32_t lo = samples_;
+  if (lo < lastLo_) hi_ += (uint64_t)1 << 32;
+  lastLo_ = lo;
+  return (double)(hi_ + lo) / sr_;
+}
 const char* Engine::biomeName() const {
   static const char* const N[] = { "efor", "bor", "sepine", "flwet", "tgrass", "sgrass", "son", "chih", "sage", "mont", "pnw", "cal", "acoast",
     "pcoast", "trf", "sav", "des", "steppe", "med", "subtrop", "toce", "tfor", "tundra", "ice", "shore", "sea" };
@@ -89,7 +96,8 @@ const char* Engine::biomeName() const {
 /* ============================================================ service == */
 void Engine::service() {
   if (!ok_) return;
-  { Controls c; uint32_t s; do { s = seq_; c = ctlIn_; } while ((s & 1) || s != seq_);   /* a whole set of controls, or try again */
+  if (resetReq_.load(std::memory_order_acquire)) { resetAudioState(); resetReq_.store(false, std::memory_order_release); }
+  { Controls c; uint32_t s; do { s = seq_; ELS_BARRIER(); c = ctlIn_; ELS_BARRIER(); } while ((s & 1) || s != seq_);   /* a whole set of controls, or try again */
     /* whatever arrives, the engine only ever sees numbers it can stand on */
     auto fin = [](float x, float keep) { return (x == x && x > -1e9f && x < 1e9f) ? x : keep; };
     c.lat = clampf(fin(c.lat, ctl_.lat), -90, 90);
@@ -98,9 +106,6 @@ void Engine::service() {
     c.tod = fin(c.tod, ctl_.tod); c.tod -= std::floor(c.tod); if (!(c.tod >= 0 && c.tod < 1)) c.tod = 0;
     c.density = clampf(fin(c.density, ctl_.density), 0, 1); c.volume = clampf(fin(c.volume, ctl_.volume), 0, 1);
     ctl_ = c; }
-  const uint32_t lo = samples_;
-  if (lo < lastLo_) hi_ += (uint64_t)1 << 32;
-  lastLo_ = lo;
   const double t = now();
   reclaim();
   const Tables& T = tables();
@@ -548,7 +553,9 @@ void Engine::tick(double now) {
   if (plan_.doy != doy_) planWeather();
   stepWeather(); tideNow(); steerBed(now);
   scheduleWater(now, horizon); scheduleEarth(now, horizon);
-  stepFrogs(now); dubTick(now, horizon);
+  stepFrogs(now); dubTick(now, cfg_.dubHorizon);
+  /* a render can take longer than the horizon. after each one, whatever is laid down ahead of the clock is topped up */
+  auto refill = [&] { const double tn = this->now(); if (tn - now > 0.1) { scheduleWater(tn, horizon); scheduleEarth(tn, horizon); dubTick(tn, cfg_.dubHorizon); } };
   const Env& e = env_;
   if (weather.thunder && now > thunderNext_) {
     const bool far = arng_() < 0.75;
@@ -600,9 +607,10 @@ void Engine::tick(double now) {
         renders++;
         int div = 1;
         Buf x = render(sp, e, &div);
+        if (cfg_.afterRender) cfg_.afterRender(cfg_.afterRenderArg);
         const double gg0 = sp._gap.set ? sp._gap.a : d.gap0, gg1 = sp._gap.set ? sp._gap.b : d.gap1;
         const double tnow = this->now();
-        if (!x.n) { ag.nextT = tnow + ru2(arng_, gg0, gg1); continue; }
+        if (!x.n) { ag.nextT = tnow + ru2(arng_, gg0, gg1); refill(); continue; }
         double t1 = t > tnow + 0.05 ? t : tnow + 0.05;
         t1 = phaseIn(sp, t1, (double)x.n * div / sr_);
         PlayO o; o.dist = ag.dist; o.pan = (d.flags & SP_OMNI) ? 0 : ag.pan; o.gain = fP_; o.group = d.g; o.rev = d.rev;
@@ -611,6 +619,7 @@ void Engine::tick(double now) {
         (void)arng_();   /* (the site rolls here for whether to name the voice) */
         ag.nextT = t1 + dur + ru2(arng_, gg0, gg1) * (0.7 + 1.6 * (1 - act));
         answer(ag, x, div, t1 + dur, fP_);
+        refill();
       } else ag.nextT = t + (ru2(arng_, g0, g1) * 0.6 > 2 ? ru2(arng_, g0, g1) * 0.6 : 2);
     }
   }
@@ -634,7 +643,7 @@ float Engine::play(Buf x, double when, const PlayO& o) {
   if (!(pk > 0) || !(pk < 1e6f)) return durS;
   int16_t* dst = pool_ + at; const float k = 32767.f / pk;
   for (int i = 0; i < x.n; i++) dst[i] = (int16_t)(x.p[i] * k);
-  v->data = dst; v->n = x.n; v->off = at; v->len = (uint32_t)x.n; v->dest = o.dest;
+  v->gen = dubGen_; v->data = dst; v->n = x.n; v->off = at; v->len = (uint32_t)x.n; v->dest = o.dest;
   v->pos = 0; v->z1 = v->z2 = 0; v->scale = pk / 32767.f;
   const float dist = o.dist, fog = o.fog >= 0 ? o.fog : (float)weather.fog;
   /* a voice high overhead has no room around it; only the air thins it */
@@ -666,7 +675,7 @@ static float dubRoot(uint32_t keyh) {   /* the place has a key */
 }
 void Engine::pushGate(double t, float target) {
   const uint32_t w = gateW_; if (((w + 1) % NGATE) == gateR_) return;
-  gate_[w].t = (uint32_t)(uint64_t)(t * sr_); gate_[w].target = target; gateW_ = (w + 1) % NGATE;
+  gate_[w].t = (uint32_t)(uint64_t)(t * sr_); gate_[w].target = target; gate_[w].gen = dubGen_; gateW_ = (w + 1) % NGATE;
 }
 void Engine::startDub() {
   dub_.on = true;
@@ -676,7 +685,8 @@ void Engine::startDub() {
   dubDrift(true);
   dub_.mixT = 0.55f * 0.85f;
 }
-void Engine::stopDub() { dub_.on = false; dub_.mixT = 0; dub_.throwT = 0; gateR_ = gateW_; }
+/* the gate queue's read end and the throw belong to the audio side: it is told, and does the dropping itself */
+void Engine::stopDub() { dub_.on = false; dub_.mixT = 0; dubGen_ = dubGen_ + 1; }
 void Engine::dubDrift(bool first) {
   const Tables& T = tables(); Mulberry& r = drng_;
   if (!first && r() < 0.55) dub_.state = (int)(r() * 4);
@@ -729,6 +739,7 @@ void Engine::dubTick(double now, double horizon) {
   if (!dub_.on) return;
   const double spb = 60 / dub_.bpm;
   if (dub_.nextT < now - 1) dub_.nextT = now + 0.1;
+  if (dub_.nextT < now) st_.dubLate++;   /* a beat that should already have sounded */
   while (dub_.nextT < now + horizon) {
     const double t = dub_.nextT; const int b = dub_.beat;
     if (b % 4 == 0) {   /* a hand on the filter, once a bar */
@@ -865,12 +876,18 @@ void Engine::dubRun(float* dubL, float* dubR, const float* stab, const float* su
   static const float RATE[4] = { 0.29f, 0.21f, 6.8f, 7.6f }, DEPTH[4] = { 0.0035f, 0.005f, 0.0006f, 0.0005f };
   float echoL[MAXBLK], echoR[MAXBLK], spInL[MAXBLK], spInR[MAXBLK], spL[MAXBLK], spR[MAXBLK];
   const int N = d.lineN;
+  /* tape wow, and its flutter: at most 7.6 Hz, so the four sines are taken at the two ends of the block and a line drawn between
+     (at 64 samples the line is within a hundredth of a sample of the curve) */
+  auto wob = [&](int a, int b) { return sr_ * (DEPTH[a] * sinf((float)d.lfo[a]) + DEPTH[b] * sinf((float)d.lfo[b])); };
+  const float mA0 = wob(0, 2), mB0 = wob(1, 3);
+  for (int l = 0; l < 4; l++) { d.lfo[l] += n * (2 * PI_ * RATE[l] / sr_); if (d.lfo[l] > 2 * PI_) d.lfo[l] -= 2 * PI_; }
+  const float mAs = (wob(0, 2) - mA0) / n, mBs = (wob(1, 3) - mB0) / n;
+  const float kDuck = 1 - expf(-1 / (0.13f * sr_)), duckEnd = sr_;
   for (int i = 0; i < n; i++) {
     d.throwG += (d.throwT - d.throwG) * kThrow;
     d.dA += (d.dAT - d.dA) * kA; d.dB += (d.dBT - d.dB) * kB;
-    for (int l = 0; l < 4; l++) { d.lfo[l] += 2 * PI_ * RATE[l] / sr_; if (d.lfo[l] > 2 * PI_) d.lfo[l] -= 2 * PI_; }
-    const float tA = d.dA + sr_ * (DEPTH[0] * sinf((float)d.lfo[0]) + DEPTH[2] * sinf((float)d.lfo[2]));   /* tape wow, and its flutter */
-    const float tB = d.dB + sr_ * (DEPTH[1] * sinf((float)d.lfo[1]) + DEPTH[3] * sinf((float)d.lfo[3]));
+    const float tA = d.dA + mA0 + mAs * (i + 1);
+    const float tB = d.dB + mB0 + mBs * (i + 1);
     float a[2], b[2];
     for (int c = 0; c < 2; c++) {
       const float in = (c ? dubR[i] : dubL[i]) * d.throwG + stab[i];
@@ -888,8 +905,8 @@ void Engine::dubRun(float* dubL, float* dubR, const float* stab, const float* su
     if (++d.w >= N) d.w = 0;
     /* the echo bed breathes under the sub: 1.5 -> 1.0 in 35 ms, then back */
     if (d.duckPh >= 0) { const float tt = d.duckPh / sr_;
-      if (tt < 0.035f) d.duck = 1.5f - 0.5f * tt / 0.035f; else if (tt < 0.06f) d.duck = 1.0f; else d.duck += (1.5f - d.duck) * (1 - expf(-1 / (0.13f * sr_)));
-      if (++d.duckPh > (int)sr_) { d.duckPh = -1; d.duck = 1.5f; } }
+      if (tt < 0.035f) d.duck = 1.5f - 0.5f * tt / 0.035f; else if (tt < 0.06f) d.duck = 1.0f; else d.duck += (1.5f - d.duck) * kDuck;
+      if (++d.duckPh > (int)duckEnd) { d.duckPh = -1; d.duck = 1.5f; } }
     /* dA sits at pan -0.32, dB at +0.34 */
     const float eL = (a[0] + a[1] * 0.4818f + b[0] * 0.8607f) * d.duck, eR = (a[1] * 0.8763f + b[1] + b[0] * 0.5090f) * d.duck;
     const float dry = stab[i] * 0.16f;
@@ -904,7 +921,10 @@ void Engine::dubRun(float* dubL, float* dubR, const float* stab, const float* su
 }
 
 void Engine::process(float* outL, float* outR, int total) {
-  if (!ok_) { for (int i = 0; i < total; i++) outL[i] = outR[i] = 0; return; }
+  if (!ok_ || resetReq_.load(std::memory_order_acquire)) {   /* no memory, or the main loop has lines to clear: silence, and the clock goes on */
+    for (int i = 0; i < total; i++) outL[i] = outR[i] = 0;
+    if (ok_) samples_ = samples_ + (uint32_t)total;
+    return; }
   float sumL[MAXBLK], sumR[MAXBLK], wetL[MAXBLK], wetR[MAXBLK], ecL[MAXBLK], ecR[MAXBLK], dbL[MAXBLK], dbR[MAXBLK], stab[MAXBLK], sub[MAXBLK];
   float rvL[MAXBLK], rvR[MAXBLK];
   for (int done = 0; done < total;) {
@@ -915,10 +935,15 @@ void Engine::process(float* outL, float* outR, int total) {
     std::memset(ecL, 0, sizeof(float) * n); std::memset(ecR, 0, sizeof(float) * n);
     std::memset(dbL, 0, sizeof(float) * n); std::memset(dbR, 0, sizeof(float) * n);
     std::memset(stab, 0, sizeof(float) * n); std::memset(sub, 0, sizeof(float) * n);
-    while (gateR_ != gateW_ && (int32_t)(gate_[gateR_].t - t0) <= 0) { dub_.throwT = gate_[gateR_].target; gateR_ = (gateR_ + 1) % NGATE; }
+    const uint32_t gen = dubGen_;
+    if (gen != dubGenSeen_) { dubGenSeen_ = gen; dub_.throwT = 0; }   /* the dub was stopped: the throw closes */
+    while (gateR_ != gateW_ && (gate_[gateR_].gen != gen || (int32_t)(gate_[gateR_].t - t0) <= 0)) {
+      if (gate_[gateR_].gen == gen) dub_.throwT = gate_[gateR_].target;   /* (what a stopped run left queued is passed over) */
+      gateR_ = (gateR_ + 1) % NGATE; }
     /* ---- the voices: buffer -> distance lowpass -> gain -> pan -> dry / reverb / echo / dub sends */
     for (Voice& v : v_) {
       if (v.state.load(std::memory_order_acquire) != 1) continue;
+      if (v.dest && v.gen != gen && v.pos == 0) { v.state.store(2, std::memory_order_release); continue; }   /* a stab or pulse of a stopped run, not yet begun */
       const int32_t d = (int32_t)(v.start - t0);
       if (d >= n) continue;
       int i = d > 0 ? d : 0;
@@ -964,8 +989,9 @@ void Engine::process(float* outL, float* outR, int total) {
     /* ---- the discrete echo (canyons, lake loons): 1.1 / 1.5 s, 0.3 back through a 2.1 kHz lowpass */
     {
       const float a = expf(-2 * PI_F * 2100 / sr_);
+      const float kE = 1 - expf(-1 / (0.5f * sr_));
       for (int i = 0; i < n; i++) {
-        echoD_ += (echoDT_ - echoD_) * (1 - expf(-1 / (0.5f * sr_)));
+        echoD_ += (echoDT_ - echoD_) * kE;
         float p = echoW_ - echoD_; if (p < 0) p += echoN_;
         const int ip = (int)p, ip2 = ip + 1 >= echoN_ ? 0 : ip + 1; const float fr = p - ip;
         const float in[2] = { ecL[i], ecR[i] }; float out[2];
@@ -991,8 +1017,9 @@ void Engine::process(float* outL, float* outR, int total) {
         const float a = std::fabs(sumL[i + k]), b = std::fabs(sumR[i + k]); if (a > pk) pk = a; if (b > pk) pk = b; }
       if (!(chk == chk) || !(pk < 64.f)) {
         /* something in a feedback path has gone to infinity or not-a-number. it would never come back by
-           itself: clear every line and filter, drop what is playing, give silence for this block, go on */
-        resetAudioState(); st_.resets++;
+           itself. clearing 2 MB of lines is too long a job for an interrupt: the main loop is asked to
+           (service()), and there is silence until it has */
+        resetReq_.store(true, std::memory_order_release); st_.resets++;
         for (int k = done; k < total; k++) outL[k] = outR[k] = 0;
         samples_ = t0 + (uint32_t)(total - done);
         return;

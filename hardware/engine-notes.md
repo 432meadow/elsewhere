@@ -370,17 +370,38 @@ What was run, beyond the above, and what it found:
   - `init()` checks it was given enough memory before touching it;
   - a voice is handed to the audio side with an atomic store;
   - if anything in a feedback path ever becomes infinite or not-a-number,
-    the audio side clears its lines and carries on (counted in `Stats::resets`;
-    it has never fired in any run);
+    the audio side goes silent and the main loop clears the lines (2 MB is
+    too much to clear inside an interrupt), then the sound returns. Counted
+    in `Stats::resets`; it has never fired by itself, and `make check` now
+    forces it once;
   - the output is bounded at 0.98 of full scale (it used to touch 1.0);
   - the jack sense no longer needs an unbroken low to see "unplugged": bass
     on the ring could otherwise hold the box in the stereo mix while the dub
     played (tested with a simulated 38 Hz pulse: seen after 236 ms).
 
-**Not verified:** nothing has run on a Daisy Seed, so timing (see §12), the
-ADC, the jack sense on real parts and the bootloader path are all untried.
-There is no watchdog: the main loop legitimately spends seconds in one
-render, and a watchdog should wait until those times are measured. Nobody has listened to the WAVs against the site by ear;
+### Second review (2026-12-05, an independent reader of the firmware)
+
+Fixed: a processor fault now mutes and restarts instead of buzzing for
+ever; a hardware watchdog; the clock no longer goes stale during a long
+render (above, §12); 480 MHz instead of libDaisy's default 400; a load
+meter on the LED and a `LOG=1` bench build; `make update` and a
+power-on gesture for updating a closed box; the not-a-number recovery
+moved out of the interrupt; knob ends widened to 2 %; stopping the dub no
+longer writes the audio side's queue from the main loop; a compiler
+barrier round the controls hand-over; the dub's four wobble sines and two
+per-sample exponentials taken out of the sample loops.
+
+Not done, and why: `process()` has not been moved to RAM (ITCM). It needs
+a linker-script change that cannot be tested without a board, and whether
+it is needed is exactly what the `LOG=1` numbers will say. The dub's beat
+clock stays in the main loop with a longer horizon rather than moving to
+the audio side: the chord stabs are rendered buffers, so the main loop has
+to be ahead of the beat either way.
+
+**Not verified:** nothing has run on a Daisy Seed. Timing (§12), the ADC,
+the jack sense on real parts, the bootloader path, the fault handlers, the
+watchdog and the power-on gesture are all untried on hardware; they
+compile, and the fault handler's code was checked in the disassembly. Nobody has listened to the WAVs against the site by ear;
 the comparisons above are numerical.
 
 ## 11. Coverage
@@ -442,16 +463,21 @@ engine, libDaisy). Too big for the H750's 128 KB and for `BOOT_SRAM`'s
 | rendering + scheduler (`service`) | 0.02 % | 1.56 % (Tokyo cicadas, 10 phrases a second) |
 | longest single render | 2 ms | 144 ms |
 
-A Cortex-M7 at 480 MHz is perhaps 30–60 times slower than an M2 core on
-this kind of code (my estimate, not a measurement; the renderer's double
-arithmetic and running from QSPI flash both push towards the slow end). That
-puts the **audio graph at roughly 6–35 %** of the H7, which is comfortable,
-and **rendering at 1–90 %** of the main loop, which is not comfortable in
-the densest scenes. Two consequences to expect on real hardware:
+**None of this has been measured on the processor.** As a guess only, a
+Cortex-M7 at 480 MHz might be 30–60 times slower than an M2 core on this
+kind of code (the renderer's double arithmetic and running from QSPI flash
+both push towards the slow end, and could push past it). If so, the audio
+graph would take roughly 6–35 % of the H7 and rendering 1–90 % of the main
+loop. Treat both ranges as unknown until the `LOG=1` build has printed the
+real ones (§13). Two consequences to expect on real hardware:
 
 1. A long phrase (wolves, a jet) could occupy the main loop for several
    seconds. Sound continues, but no new voice starts and a knob turned to a
-   new place is not acted on until the render ends.
+   new place is not acted on until the render ends. The engine is built
+   for this: the clock is read live, the dub's beats are laid down 3 s
+   ahead (`EngineConfig::dubHorizon`) and topped up after every render, and
+   `make check` plays a processor on which every render takes 1.5 s (no
+   dub beat late; with the old 0.7 s horizon, 207 were).
 2. In an insect chorus the renderer may not keep up, and the chorus would
    thin itself.
 
@@ -466,5 +492,5 @@ RAM (ITCM) so the audio path never waits on QSPI.
 
 1. Toolchain and libDaisy are in `~/Developer` (`arm-gnu-toolchain/15.3.rel2`, `libDaisy`); `dfu-util` is installed. Put the toolchain's `bin` on the PATH.
 2. `cd hardware/firmware/daisy && make` (this builds today).
-3. Through the Seed's micro-USB, flash the extdfu bootloader (`make program-boot`), then `make program-dfu`.
-4. Measure the two numbers in §12 on the board before deciding which of (a)–(d) is needed.
+3. Through the Seed's micro-USB, flash the extdfu bootloader (`make program-boot`), then `make update` through the USB-C (PINS.md).
+4. First on the bench: `make clean && make LOG=1`, flash it, open the Seed's micro-USB serial port, and read the callback load and the main loop's longest pass in a dense scene (Tokyo, July dusk, density full, dub on). Those are the two numbers in §12; they decide which of (a)–(d) is needed. The LED blinking means a block ran over.

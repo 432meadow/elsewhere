@@ -4,6 +4,9 @@
  *            scheduled and played straight through it
  *   fuzz     ten minutes of someone wrenching every knob at random, with values no ADC could give
  *            (not-a-number, infinities, 1e30) thrown in: the output must stay finite and inside full scale
+ *   slow     a processor so slow that every phrase takes 1.5 s to render, with the dub on: no beat of the dub
+ *            may be laid down late (and with the old 0.7 s horizon, for comparison, they are)
+ *   poison   a not-a-number put into a feedback path: silence, the lines cleared by the main loop, sound again
  *   memory   the same scene in 64, 32, 16 and 8 MB, and in too little to start at all
  * exit status is the number of failures. */
 #include "../core/engine.h"
@@ -25,6 +28,10 @@ static void run(double seconds, Out& o, void (*knobs)(double t, Controls& c) = n
       if (fabsf(l[i]) > o.pk) o.pk = fabsf(l[i]); o.sq += l[i] * l[i]; o.n++; }
   }
 }
+static Out slowOut;
+static void slowRender(void*) { float l[48], r[48];   /* 1.5 s go by while one phrase is rendered */
+  for (int k = 0; k < 1500; k++) { eng.process(l, r, 48);
+    for (int i = 0; i < 48; i++) if (!(l[i] == l[i]) || fabsf(l[i]) > 1.0001f || fabsf(r[i]) > 1.0001f) slowOut.bad++; } }
 static float frand() { return (float)rand() / RAND_MAX; }
 static void wrench(double t, Controls& c) {
   static double next = 0; if (t < next) return;
@@ -66,6 +73,19 @@ int main(int argc, char** argv) {
     const Stats& s = eng.stats(); const bool ok = o.bad == 0 && s.resets == 0;
     printf("fuzz    %.0f s of random knobs: %u places visited, %u phrases, %u dropped, %u arena overflows, peak %d voices, peak %.3f, bad samples %ld, audio resets %u  %s\n",
       600 * scale, s.siteChanges, s.phrases, s.dropped, s.overflows, s.peakVoices, o.pk, o.bad, s.resets, ok ? "ok" : "FAIL"); if (!ok) fails++; }
+  { uint32_t late[2], phr[2]; long bad = 0; double t[2];
+    for (int k = 0; k < 2; k++) { EngineConfig cfg; cfg.mem = mem; cfg.memBytes = 64 * MB; cfg.afterRender = slowRender; if (k) cfg.dubHorizon = 0.7f; eng.init(cfg);
+      Controls c; c.lat = 35.7f; c.lon = 139.5f; c.season = 0.546f; c.tod = 19 / 24.f; c.density = 1; c.dub = true; eng.setControls(c);
+      slowOut = Out(); Out o; while (eng.now() < 240 * scale) run(0.05, o);   /* four minutes of the engine's own time */ late[k] = eng.stats().dubLate; phr[k] = eng.stats().phrases; t[k] = eng.now(); if (!k) bad = o.bad + slowOut.bad; }
+    const bool ok = late[0] == 0 && bad == 0 && phr[0] > 10 * scale;
+    printf("slow    every render takes 1.5 s, dub on: %u phrases in %.0f s, dub beats laid down late %u, bad samples %ld (with a 0.7 s horizon: %u late in %.0f s)  %s\n",
+      phr[0], t[0], late[0], bad, late[1], t[1], ok ? "ok" : "FAIL"); if (!ok) fails++; }
+  { EngineConfig cfg; cfg.mem = mem; cfg.memBytes = 64 * MB; eng.init(cfg);
+    Controls c; c.lat = 35.7f; c.lon = 139.5f; c.season = 0.546f; c.tod = 19 / 24.f; c.density = 1; c.dub = true; eng.setControls(c);
+    Out a, b, d; run(10, a); eng.testPoison(); run(1, b); const uint32_t resets = eng.stats().resets; run(20, d);
+    const bool ok = a.bad + b.bad + d.bad == 0 && resets == 1 && eng.stats().resets == 1 && d.sq / d.n > 1e-6;
+    printf("poison  a not-a-number in the echo: audio resets %u, bad samples %ld, rms afterwards %.1f dBFS  %s\n",
+      eng.stats().resets, a.bad + b.bad + d.bad, 10 * log10(d.sq / d.n + 1e-20), ok ? "ok" : "FAIL"); if (!ok) fails++; }
   for (double mb : { 64.0, 32.0, 16.0, 8.0, 2.0 }) {
     memset((unsigned char*)mem + (size_t)(mb * MB), 0xA5, G);
     EngineConfig cfg; cfg.mem = mem; cfg.memBytes = (size_t)(mb * MB); eng.init(cfg);

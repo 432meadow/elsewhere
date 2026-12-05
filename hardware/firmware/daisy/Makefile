@@ -8,7 +8,11 @@
 #
 #   make                     build/elsewhere.bin
 #   make program-boot        once, through the Seed's micro-USB: put the extdfu bootloader on it (hold BOOT, tap RESET first)
-#   make program-dfu         send the app to the bootloader, through the box's USB-C (it waits a moment after power-on, LED breathing)
+#   make update              send the app through the box's USB-C: run it, THEN switch the box on. it waits for the box to appear.
+#                            (the bootloader listens for 2 s after power-on; or switch on with the dub button in and density
+#                            fully left, and it listens until it is given something)
+#   make program-dfu         the same without the waiting: must be started inside those 2 s
+#   make LOG=1               a build that prints its load and render times on the Seed's micro-USB serial port, for the bench
 TARGET = elsewhere
 LIBDAISY_DIR ?= $(HOME)/Developer/libDaisy
 
@@ -31,8 +35,15 @@ C_DEFS += -DELS_FASTMATH
 # `make clean && make SPEAKER_SENSE=0` builds without it: D8 untouched, always the stereo mix.
 SPEAKER_SENSE ?= 1
 C_DEFS += -DSPEAKER_SENSE=$(SPEAKER_SENSE)
+LOG ?= 0
+C_DEFS += -DELS_LOG=$(LOG)
 CPP_STANDARD = -std=gnu++17
 OPT = -O2
 
 SYSTEM_FILES_DIR = $(LIBDAISY_DIR)/core
 include $(SYSTEM_FILES_DIR)/Makefile
+
+# -w: wait for the bootloader to appear on USB, so this can be started before the box is switched on
+update: $(BUILD_DIR)/$(TARGET_BIN)
+	dfu-util -w -a 0 -s $(QSPI_ADDRESS):leave -D $(BUILD_DIR)/$(TARGET_BIN) -d ,0483:$(DAISY_PID)
+.PHONY: update
