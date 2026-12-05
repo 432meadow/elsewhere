@@ -1,0 +1,6 @@
+{
+  "name": "elsewhere-firmware-tools",
+  "private": true,
+  "description": "reads ../../../index.html and generates the C++ engine tables and voices",
+  "dependencies": { "acorn": "^8.12.0" }
+}

@@ -1,0 +1,12 @@
+elsewhere -> firmware extraction report
+species defined on the site: 486 (134 of them the lost voices)
+reachable from the ordinary world's cast tables: 310
+carried into C++: 310
+helpers translated: 18; helpers that could not be: 0
+site state the voices read: SR, weather, site, dayStr, MOONF, MIGR
+other species properties seen (not carried): pass
+
+not carried:
+
+helpers that failed:
+
