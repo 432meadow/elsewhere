@@ -9,7 +9,7 @@ or product page and should be measured before you print or solder.
 
 | # | Part | Qty | Example source | Price | Notes |
 |---|------|-----|----------------|-------|-------|
-| 1 | Electrosmith Daisy Seed, 65 MB, headers soldered | 1 | electro-smith.com, Thonk, Electrokit | about $30–35 (£31 ex VAT at Thonk, 459 SEK at Electrokit) | 51 × 18 mm, micro-USB on board, VIN 4–17 V |
+| 1 | Electrosmith Daisy Seed, 65 MB, headers soldered | 1 | electro-smith.com, Thonk, Electrokit | about $30–35 (£31 ex VAT at Thonk, 459 SEK at Electrokit) | 51 × 18 mm, micro-USB on board, VIN 4–17 V. Sold out at Electrosmith when checked (2026-12-06). Its successor, the **Seed3**, has the same pins, size, memory and levels by its datasheet, and libDaisy runs the same firmware on it; its own socket is USB-C (see `ASSEMBLY.md`) |
 | 2 | Adafruit bq25185 USB / DC / Solar charger **with 5V boost** (product 6106) | 1 | adafruit.com/product/6106 | $8.95 | USB-C socket, charges at 1 A, boosts the cell to 5 V, and breaks out D+ / D− so the same socket can update the Daisy. Out of stock at Adafruit when checked; The Pi Hut and others had it. Board 29.21 × 19.05 mm (from Adafruit's board file) with the USB-C socket centred on a short edge, overhanging about 1.1 mm, and a screw terminal for 5 V out on the opposite edge; the pad in the box stands it end-on to the rear wall. Header along one long edge, in order: VIN, VU, D−, D+, GND, VBAT, +5V, EN |
 | 3 | LiPo cell 3.7 V 2000 mAh, JST-PH (Adafruit 2011) | 1 | adafruit.com/product/2011 | $12.50 | 60 × 36 × 7 mm; the battery fence is sized for this one |
 | 4 | TDA1308 stereo headphone amplifier module, 3–6 V | 1 | eBay, PMD Way, Electropeak | $1–10 | About 20 × 20 mm. The Daisy's line out has 100 Ω output impedance and clips into headphones, so it needs this. **Buy one with output coupling capacitors** (two visible electrolytics, 100–470 µF, at the output) and the headphone return on ground: the jack sensing depends on it, and a virtual-ground module would be shorted by the grounded sleeve. Not confirmed for the PMD Way board — **check**. Gain is fixed — **check** level and hiss with your headphones |
@@ -165,6 +165,7 @@ the documentation for this, not tried it.
 ## Sources
 
 - Daisy Seed datasheet v1.0.5 (dimensions, pin table, VIN range, output impedance): https://www.electrokit.com/upload/product/41020/41020659/Daisy_Seed_datasheet_v1.0.5.pdf
+- Daisy Seed3 datasheet v2.1.0 (pin table, drawing, power, headphone amplifier example): https://daisy.nyc3.cdn.digitaloceanspaces.com/products/seed3/Daisy_Seed3_datasheet.pdf
 - Daisy bootloader, intdfu / extdfu: https://docs.daisy.audio/tutorials/_a7_Getting-Started-Daisy-Bootloader/
 - Headphones straight off the Seed: https://forum.electro-smith.com/t/daisy-codec-output-gain/5128
 - Adafruit 6106 charger + boost: https://www.adafruit.com/product/6106 and https://learn.adafruit.com/adafruit-bq25185-usb-dc-solar-charger-with-5v-boost-board/pinouts

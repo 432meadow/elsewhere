@@ -14,13 +14,37 @@ those things at the point where a failure is still cheap.
 
 ## 1. What to buy
 
-No single shop has everything. The Daisy Seed is sold only by Electrosmith
-and a few synth-DIY shops, nobody but marketplace sellers has the headphone
-amplifier module, and lithium cells rarely ship across borders. Prices and
-stock were looked up on 2026-12-05; "not seen" means the shop's site
-blocked the lookup and the figure comes from a search result.
+For delivery in the United States. No single shop has everything: the
+Daisy comes only from Electrosmith, nobody but marketplace sellers has the
+headphone amplifier module, and two Adafruit parts were out of stock
+everywhere in the US when checked. Prices and stock were looked up on
+2026-12-05 and 06; "not seen" means the shop's site blocked the lookup and
+the figure comes from a search result.
 
-### Order A: Tayda Electronics — the knobs, the button, the small parts
+### Order A: DigiKey — the jack, the battery, the Adafruit boards
+
+| Qty | Part | DigiKey no. | Price | Stock |
+|-----|------|-------------|-------|-------|
+| 1 | Same Sky **SJ1-3515** jack (not the -3515N) | CP1-3515-ND | $1.99 | 9,070 |
+| 1 | Adafruit 2011 LiPo cell, 3.7 V 2000 mAh, JST-PH | 1528-1857-ND | $12.50 | 4,437, ground shipping only |
+| 1 | Adafruit 2130 PAM8302 amplifier | 1528-2130-ND | $3.95 | 825 |
+| 1 | Speaker 28 mm, 8 Ω, 0.5 W, with leads: PUI AS02808MR-3-LW80-R, standing in for the Adafruit 1890 (out of stock at Adafruit, 18 weeks at DigiKey) | — | $4.36 | 141 |
+| 2 | Female header strip, 20-pin, 2.54 mm (Sullins PPTC201LFBN-RC) | S7018-ND | $1.14 each | 16,049 |
+| 1 | ST USBLC6-2SC6, optional ESD protection | — | $0.54 | |
+| 1 | **Adafruit 6106** bq25185 charger with 5 V boost | 1528-6106-ND | $8.95 | **0; expected 28 January 2027** |
+
+About $27 without the charger. The PUI speaker is the same diameter as
+the one the collar was drawn for; its thickness has not been checked
+against the collar.
+
+**The charger board is the part to chase.** It was out of stock at
+Adafruit, DigiKey and Micro Center. Either add it to this order on
+backorder, or ask Adafruit to email you when it returns and buy it there.
+BerryBase in Germany had 88 (€8.90); whether it ships to the US was not
+checked. Do not substitute the similar-looking 6091 or 6092: they have no
+5 V boost.
+
+### Order B: Tayda Electronics — the knobs, the button, the small parts
 
 | Qty | Part | Tayda item | About |
 |-----|------|-----------|-------|
@@ -29,71 +53,64 @@ blocked the lookup and the figure comes from a search result.
 | 1 | 12 mm latching pushbutton, SPST (PBS-11A) | A-4331 | $0.25 |
 | 6 | Pointer knob, 6.35 mm, set screw (Davies 1900H style) | — | $0.60 each |
 | 1 | Perfboard 50 × 70 mm | — | $1 |
-| 2 | Female header strip, 20-pin, 2.54 mm | — | $1 |
 | 1 | Electrolytic capacitor 220 µF, 16 V | — | cents |
 | 1 | Ceramic capacitor 100 nF | — | cents |
 | — | Resistors, ¼ W: 2 × 10 kΩ, 100 kΩ, 1 MΩ, 680 Ω, 390 Ω (buy a few of each) | — | cents |
 | — | Stranded hook-up wire, 26–28 AWG, a few colours | — | $3 |
 
-Roughly $15. Prices not seen. Buy one spare pot of each kind.
+Roughly $15. Prices not seen. Buy one spare pot of each kind. DigiKey's
+own 16 mm pots have a 10 mm bushing and do not fit the lid's 7.4 mm holes.
 
-### Order B: DigiKey — the jack and the Adafruit boards it stocks
-
-| Qty | Part | DigiKey no. | Price | Stock |
-|-----|------|-------------|-------|-------|
-| 1 | Same Sky **SJ1-3515** jack (not the -3515N) | CP1-3515-ND | $1.99 | 9,070 |
-| 1 | Adafruit 2130 PAM8302 amplifier | 1528-2130-ND | $3.95 | 825 |
-| 1 | Speaker 28 mm, 8 Ω, 0.5 W, with leads: PUI AS02808MR-3-LW80-R, standing in for the Adafruit 1890, which is out of stock at Adafruit and at DigiKey | — | $4.36 | 141 |
-| 1 | ST USBLC6-2SC6, optional ESD protection | — | $0.54 | |
-
-Roughly $11. The PUI speaker is the same diameter as the one the collar was
-drawn for; its thickness has not been checked against the collar.
-
-DigiKey also lists the charger board (out of stock until late January
-2027) and the battery (ground shipping only, so United States only).
-
-### Order C: an Adafruit reseller — the charger board
+### Order C: Electrosmith — the Daisy
 
 | Qty | Part | Where | Price |
 |-----|------|-------|-------|
-| 1 | Adafruit 6106 bq25185 charger with 5 V boost | BerryBase (DE), item ADA6106: 88 in stock | €8.90 |
+| 1 | Daisy **Seed3**, headers soldered if offered | daisy.audio | about $30–35, not seen |
 
-The Pi Hut (UK) lists the 6106 at £8.60, the 1890 speaker at £2 and the
-2130 amplifier, all "in stock" but not seen. If that holds, the speaker and
-amplifier can move from order B to here.
+The original Daisy Seed and the Seed2 DFM were sold out at Electrosmith,
+which has reportedly paused making them. The Seed3 replaces them and
+drops into this design unchanged. Checked against its datasheet (v2.1.0)
+and the libDaisy version the firmware is built with:
 
-### Order D: the Daisy Seed
+- the same 40 pins with the same functions, the same 51 × 18 mm board
+  and header spacing, 64 MB of memory, VIN 4–17 V, line out 1 V rms
+- the same five pins that must not see more than 3.3 V, and the same
+  rule that AGND and DGND are joined outside the board
+- libDaisy recognises a Seed3 when it starts and sets up its audio the
+  same way as the original's, so **the same firmware file runs on both**;
+  nothing is rebuilt
+- Electrosmith's own example circuit for an external USB-C socket uses
+  pins 36 and 37 exactly as this box does
+
+Its own socket is USB-C, not micro-USB, and sticks out 1.55 mm past the
+end of the board; read "micro-USB" in this guide as "the Seed's own USB
+socket". What is not known: whether the bootloader file named in
+`firmware/daisy/Makefile` behaves the same on a Seed3. Step 5 finds out
+before anything is soldered.
+
+### Order D: the headphone amplifier
 
 | Qty | Part | Where | Price |
 |-----|------|-------|-------|
-| 1 | Electrosmith Daisy Seed, 65 MB, headers soldered | Electrokit (SE), article 41020659: 74 in stock, but ships outside the EU only to Norway unless you ask · Thonk (UK): £31 ex VAT, not seen · Electrosmith direct (daisy.audio), not seen | about $30–35 |
-
-Buy the Seed with **64/65 MB of memory**; the engine needs all of it.
-Electrosmith's newer **Seed3** is reported to be pin-compatible, but that
-is forum talk, and neither the firmware nor the box has been checked
-against it. The original Seed and the Seed2 DFM are what this was
-designed for.
-
-### Order E: the headphone amplifier
-
-| Qty | Part | Where | Price |
-|-----|------|-------|-------|
-| 2 | TDA1308 headphone amplifier module, 3–6 V, about 20 × 20 mm (often sold as CJMCU-1308) | eBay, AliExpress, PMD Way | $1–10 |
+| 2 | TDA1308 headphone amplifier module, 3–6 V, about 20 × 20 mm (often sold as CJMCU-1308) | eBay, Amazon, AliExpress | $1–10 |
 
 Buy two, from different sellers if you can: nobody publishes a schematic
 for these, and the box needs the kind with output capacitors (step 3).
 
-### Locally
+### Hardware shop
 
-| Qty | Part | Notes |
-|-----|------|-------|
-| 1 | LiPo cell, 3.7 V, 2000 mAh, **with protection circuit**, JST-PH 2-pin plug | 60 × 36 × 7 mm fits the fence (Adafruit 2011 is the reference). DigiKey ships it by ground only, The Pi Hut within England and Wales only, Pimoroni within the UK and mainland Europe only. Adafruit ships to Iceland, but whether the cell can travel is decided at checkout. **Check the plug's polarity against the charger board's + and − marks before plugging it in**; cells from other makers are often wired the other way round |
-| 4 | M3 × 40 socket-head cap screws, black | |
-| 4 | M3 hex nuts | |
-| 2 | M3 × 8 screws, with washers 7 mm across or wider | |
-| — | Double-sided foam tape 1 mm, Kapton or electrical tape, hot glue, 4 stick-on feet | |
+| Qty | Part |
+|-----|------|
+| 4 | M3 × 40 socket-head cap screws, black |
+| 4 | M3 hex nuts |
+| 2 | M3 × 8 screws, with washers 7 mm across or wider |
+| — | Double-sided foam tape 1 mm, Kapton or electrical tape, hot glue, 4 stick-on feet |
 
-All in, about **$90–100** before shipping and import charges.
+All in, about **$90–100** before shipping.
+
+Once Adafruit has the charger and the 1890 speaker back, one Adafruit
+order can carry charger, battery, speaker and amplifier, leaving DigiKey
+only the jack.
 
 ## 2. Tools
 
@@ -117,7 +134,7 @@ USB-C cable (both must carry data), a 3D printer with a bed of at least
    knobs go on.
 3. **Button.** Its body must be under 26 mm deep behind the panel, and it
    must stay in when pressed and come out when pressed again.
-4. **Battery polarity**, as above.
+4. **Battery polarity.** The Adafruit cell matches the Adafruit charger. With any other cell, check its plug against the board's + and − marks before plugging it in.
 5. **Charger board.** It should measure about 29 × 19 mm with the USB-C
    socket in the middle of a short edge.
 
